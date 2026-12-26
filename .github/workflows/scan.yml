@@ -29,7 +29,7 @@ jobs:
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
           CALLMEBOT_PHONE: ${{ secrets.CALLMEBOT_PHONE }}
           CALLMEBOT_KEY:   ${{ secrets.CALLMEBOT_KEY }}
-        run: python signal_engine.py
+        run: python signal_engine.py --send-test
 
       - name: Show summary
         if: always()

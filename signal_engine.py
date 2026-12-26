@@ -277,10 +277,24 @@ def send_notify(msg, user, phone, key, dry_run):
         return False
 
 
+def send_test(user, phone, key, cfg):
+    """--send-test: fire one canned signal to prove delivery works end-to-end."""
+    msg = ("\U0001F9EA TEST SIGNAL \u2014 trade-signal bot\n"
+           "Delivery check from GitHub Actions cloud runner.\n"
+           "Pairs: BTC, AVAX, ETH, LINK, XAU/USD\n"
+           "Strategies: A (RSI dip) / B (Luk pullback) / C (EW+Fib)\n"
+           "If this arrived, the pipeline works 24/7. \u2705")
+    return send_notify(msg, user, phone, key, "--dry-run" in sys.argv)
+
+
 def main():
     dry_run = "--dry-run" in sys.argv
     cfg = load_json(CONFIG_FILE, {})
     user, phone, key = resolve_credentials(cfg)
+    if "--send-test" in sys.argv:
+        ok = send_test(user, phone, key, cfg)
+        print(f"[test] delivery {'OK' if ok else 'FAIL'}")
+        return
     state = load_json(STATE_FILE, {"positions": {}, "last_alert": {}})
     now = datetime.now(timezone.utc)
     fired_this_run = set()   # one signal per pair per run (cooldown handles cross-run dedup)
