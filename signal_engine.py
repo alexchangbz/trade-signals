@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Trade Signal Engine - dip-buy-in-uptrend strategy with CallMeBot WhatsApp alerts.
+
+Strategy (backtest-validated on BTC/AVAX/ETH/LINK 2024-2026):
+  BUY when RSI(14) crosses under ENTRY_TH while price is ABOVE EMA200 (trend filter).
+  EXIT guidance: RSI recovers above EXIT_TH, or MAX_HOLD_H hours timeout.
+
+Usage:
+  python signal_engine.py            # scan pairs + send WhatsApp alerts for new signals
+  python signal_engine.py --dry-run  # print messages instead of sending WhatsApp
+"""
+import sys, json, urllib.parse, urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import yfinance as yf
+import pandas as pd
+
+try:
+    import ew_core          # Strategy C: Elliott-Wave / Fibonacci confluence on liquidity sweeps
+except Exception:            # fallback: look next to this file (repo root)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import ew_core
+
+# ---------------- config ----------------
+# Yahoo Finance tickers + special sources. XAU/USDT isn't on Yahoo; we use
+# PAXG (tokenized gold, tracks spot oz price) from Binance's public API as the
+# XAU proxy — same 1h candles, free, no key.
+PAIRS = ["BTC-USD", "AVAX-USD", "ETH-USD", "LINK-USD"]
+XAU_PROXY = {"symbol": "PAXGUSDT", "label": "XAU/USD (via PAXG)"}
+ENTRY_TH   = 40.0    # RSI(14) entry threshold (dip-buy zone)
+
+# --- Strategy B: Martin Luk-style Lead-list pullback-reclaim ---
+LUK_EMA_FAST, LUK_EMA_MID, LUK_EMA_SLOW = 9, 21, 50   # his four-EMA chart (9/21 guide entries+trail, 50 deeper)
+LUK_TOUCH_ZONE = 1.005   # pullback "touch" tolerance around the rising 9 EMA (+0.5%)
+LUK_STOP_FLOOR_PCT = 2.0 # crypto noise floor for stop width (his stocks: median 1.31%, never > half ADR)
+EXIT_TH    = 60.0    # RSI exit guidance level
+RSI_PERIOD = 14
+EMA_TREND  = 200     # trend filter: price must be above EMA200 for BUY signals
+MAX_HOLD_H = 24      # hours before timeout exit guidance
+COOLDOWN_H = 6       # min bars between repeated crosses on same pair
+
+# --- Strategy C: Elliott Wave + Fibonacci confluence on liquidity sweeps ---
+EWC_PCT      = 0.02    # zigzag pivot threshold for wave classification
+EWC_COOLDOWN_H = 24   # min hours between repeated EW signals on same pair
+EWC_ZLO, EWC_ZHI = 0.382, 0.786   # fib retrace zone we want price inside (long) / above (short fade)
+EWC_CONF_TOL = 0.02    # ±2% tolerance to count a fib level as "touched"
+
+STATE_FILE = Path(__file__).parent / "state.json"
+CONFIG_FILE = Path(__file__).parent / "config.json"
+
+CALLMEBOT_URL = ("https://api.callmebot.com/whatsapp.php"
+                 "?phone={phone}&text={text}&apikey={key}")
+
+
+TELEGRAM_URL = ("https://api.callmebot.com/text.php"
+                "?user={user}&text={text}&html=yes")
+
+
+def load_json(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except Exception:
+        return default
+
+
+# ---------------- indicators ----------------
+def rsi(series, n=RSI_PERIOD):
+    d = series.diff()
+    gain = d.clip(lower=0)
+    loss = -d.clip(upper=0)
+    rg = gain.ewm(alpha=1/n, adjust=False).mean()
+    rl = loss.ewm(alpha=1/n, adjust=False).mean()
+    rs = rg / rl.replace(0, np.nan)
+    return 100 - 100 / (1 + rs)
+
+
+def ema(series, n):
+    return series.ewm(span=n, adjust=False).mean()
+
+
+# ---------------- data ----------------
+def fetch_close(pair):
+    df = yf.download(pair, period="30d", interval="1h", progress=False)
+    if df is None or len(df) == 0:
+        raise RuntimeError(f"no data for {pair}")
+    close = df[("Close", pair)] if isinstance(df.columns, pd.MultiIndex) else df["Close"]
+    return close.dropna()
+
+
+def fetch_xau_proxy():
+    """Hourly gold candles from Binance public API (PAXG/USDT ~ spot gold)."""
+    import urllib.request as ur
+    url = ("https://data-api.binance.vision/api/v3/klines"
+           f"?symbol={XAU_PROXY['symbol']}&interval=1h&limit=720")
+    req = ur.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with ur.urlopen(req, timeout=30) as r:
+        data = json.loads(r.read())
+    idx = pd.to_datetime([int(b[0]) for b in data], unit="ms", utc=True)
+    close = pd.Series([float(b[4]) for b in data], index=idx, name="close")
+    return close
+
+
+def fetch_ohlc(pair):
+    """Daily OHLC bars from Yahoo (needed for Luk-style stop/low logic)."""
+    df = yf.download(pair, period="120d", interval="1d", progress=False)
+    if isinstance(df.columns, pd.MultiIndex):
+        out = pd.DataFrame({c: df[(c, pair)] for c in ["Open","High","Low","Close"]})
+    else:
+        cols = [c for c in ["Open","High","Low","Close"] if c in df.columns]
+        out = df[cols]
+    return out.dropna()
+
+
+def fetch_daily_ohlc(pair, source):
+    """Daily OHLC bars for Strategy C (EW/Fib). Crypto via Yahoo; XAU via Binance PAXG."""
+    if source == "binance":
+        import urllib.request as ur
+        url = ("https://data-api.binance.vision/api/v3/klines"
+               f"?symbol={XAU_PROXY['symbol']}&interval=1d&limit=730")
+        req = ur.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with ur.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read())
+        idx = pd.to_datetime([int(b[0]) for b in data], unit="ms", utc=True)
+        return pd.DataFrame({"open": [float(b[1]) for b in data], "high": [float(b[2]) for b in data],
+                             "low": [float(b[3]) for b in data], "close": [float(b[4]) for b in data]}, index=idx)
+    df = yf.download(pair, period="2y", interval="1d", progress=False)
+    if isinstance(df.columns, pd.MultiIndex):
+        return pd.DataFrame({"open": df[("Open", pair)].astype(float), "high": df[("High", pair)].astype(float),
+                             "low": df[("Low", pair)].astype(float), "close": df[("Close", pair)].astype(float)})
+    return pd.DataFrame({"open": df["Open"].astype(float), "high": df["High"].astype(float),
+                         "low": df["Low"].astype(float), "close": df["Close"].astype(float)}).dropna()
+
+
+def ewc_scan(dd):
+    """Strategy C scan on daily bars (latest bar only).
+
+    Long : price reclaimed a bull liquidity sweep AND sits in the wave-2 fib retrace
+           zone [EWC_ZLO, EWC_ZHI] with >=2 fib levels touched (confluence).
+    Short: impulse-completion fade — price pushed past the prior swing high into the
+           1.618 extension band and a bear sweep just reclaimed back inside.
+    Returns dict or None."""
+    try:
+        pairs = ew_core.prepare({"C": dd}, EWC_PCT)[0]
+    except Exception as e:
+        print(f"[warn] ew_core prepare failed ({e})")
+        return None
+    i = pairs["n"] - 1
+    if i < 60:
+        return None
+    px = float(pairs["c"].iloc[i])
+    sw_dir, _lvl = pairs["sws"][i]
+
+    # --- LONG: bull sweep + fib confluence in the retrace zone ---
+    if sw_dir == "bull":
+        # find nearest impulse high/low to measure retrace from current swing low
+        best = None
+        for x in pairs["imps"]:
+            if not x:
+                continue
+            l_i, h_i, l_v, h_v = x["l_i"], x["h_i"], x["l_val"], x["h_val"]
+            if h_i <= i - 60 or l_i > i:      # stale / future guard
+                continue
+            rng = max(h_v - l_v, 1e-9)
+            retrace = (h_v - px) / rng        # how far below the impulse high we sit
+            if EWC_ZLO <= retrace <= EWC_ZHI:
+                # fallback confluence count using standard fib grid
+                fibs = [0.236, 0.382, 0.5, 0.618, 0.786]
+                zones = sum(1 for f in fibs if abs(px - (l_v + f * rng)) / max(px, 1e-9) <= EWC_CONF_TOL)
+                if zones >= 2:
+                    best = {"side": "long", "retrace": retrace, "zones": zones}
+                    break
+        if best:
+            stop = float(pairs["lo"].iloc[max(0, i - 10):i + 1].min()) * 0.995
+            return {"side": "long", "price": px, "stop": round(stop, 8),
+                    "risk_pct": round((px - stop) / px * 100, 2), **best}
+
+    # --- SHORT: impulse-completion fade (bear sweep into 1.618 band) ---
+    if sw_dir == "bear":
+        hi = float(pairs["hi"].iloc[max(0, i - 45):i + 1].max())
+        lo = float(pairs["lo"].iloc[max(0, i - 45):i + 1].min())
+        rng = max(hi - lo, 1e-9)
+        band_lo, band_hi = hi, hi + 1.618 * rng     # extension zone above the swing high
+        if band_lo <= px <= band_hi:
+            stop = band_hi * 1.02
+            return {"side": "short", "price": px, "stop": round(stop, 8),
+                    "risk_pct": round((stop - px) / px * 100, 2), "zones": 0}
+    return None
+
+
+def luk_scan(d):
+    """Martin Luk replication scan (daily bars).
+
+    Lead list: 9>21>50 stacked and price above 50 EMA.
+    Entry trigger: pullback touched the rising 9-EMA zone within last 3 bars,
+    then this bar closes back ABOVE the 9 EMA (reclaim).
+    Stop: just under the low / EMA zone, capped at half ADR, floored at LUK_STOP_FLOOR_PCT.
+    Trail exit: daily close below the rising 9 EMA.
+    Returns dict with status + signal flags for the latest bar.
+    """
+    c = d["Close"] if "Close" in d else d["close"]
+    e9, e21, e50 = ema(c, LUK_EMA_FAST), ema(c, LUK_EMA_MID), ema(c, LUK_EMA_SLOW)
+    lo = d["Low"] if "Low" in d else d["low"]
+    adr = (d["High"].rolling(14).mean() - d["Low"].rolling(14).mean()) / c  # rough ADR proxy
+    i = len(c) - 1
+    px, prev = float(c.iloc[-1]), float(c.iloc[-2])
+    e9i, e21i, e50i = float(e9.iloc[i]), float(e21.iloc[i]), float(e50.iloc[i])
+
+    lead = bool(e9i > e21i > e50i and px > e50i)
+    touched_recently = any(float(lo.iloc[j]) <= float(e9.iloc[j]) * LUK_TOUCH_ZONE for j in range(max(0, i-3), i))
+    reclaim = bool(px > e9i and prev <= float(e9.iloc[i-1]) * LUK_TOUCH_ZONE)
+
+    signal = lead and touched_recently and reclaim
+    stop_cand = min(float(lo.iloc[-1]), e9i) * 0.997
+    risk = px - stop_cand
+    stop_pct = (risk / px * 100) if risk > 0 else 0
+    cap = float(adr.iloc[i]) * 50  # half-ADR in % terms (range-based ADR proxy is wide; halve it)
+    ok_stop = bool(risk > 0 and stop_pct <= max(cap, LUK_STOP_FLOOR_PCT))
+
+    return {"lead": lead, "signal": signal and ok_stop, "stop": round(stop_cand, 8),
+            "risk_pct": round(stop_pct, 2), "dist9": round((px - e9i) / e9i * 100, 2)}
+
+
+# ---------------- whatsapp ----------------
+def resolve_credentials(cfg):
+    """Delivery credentials. Precedence: config.json explicit values -> env vars.
+
+    Telegram (primary): CALLMEBOT_USER  e.g. @alexchangbz   (no API key needed)
+    WhatsApp (fallback): CALLMEBOT_PHONE + CALLMEBOT_KEY
+    Secrets live in env, so the repo can be pushed to GitHub safely."""
+    import os
+    user = str(cfg.get("telegram_user", "") or "").strip()
+    if not user:
+        user = os.environ.get("CALLMEBOT_USER", "").strip()
+    phone = str(cfg.get("callmebot_phone", "") or "").strip()
+    key   = str(cfg.get("callmebot_key", "") or "").strip()
+    if not phone:
+        phone = os.environ.get("CALLMEBOT_PHONE", "").strip()
+    if not key:
+        key = os.environ.get("CALLMEBOT_KEY", "").strip()
+    return user, phone, key
+
+
+def send_notify(msg, user, phone, key, dry_run):
+    """Send one signal via Telegram (primary) or WhatsApp (fallback).
+
+    Telegram needs no API key; if CALLMEBOT_USER is set we use text.php.
+    Otherwise fall back to the WhatsApp endpoint when phone+key exist."""
+    if dry_run:
+        print("\n--- [DRY-RUN] notify message ---\n" + msg + "\n--- end ---")
+        return True
+
+    def _post(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = resp.read(200).decode("utf-8", "replace")
+            return resp.status, body
+
+    try:
+        if user:
+            url = TELEGRAM_URL.format(user=urllib.parse.quote(str(user)),
+                                      text=urllib.parse.quote(msg))
+            status, body = _post(url)
+            print(f"[notify] telegram -> HTTP {status} {body[:80]}")
+            return status == 200
+        if phone and key:
+            url = CALLMEBOT_URL.format(phone=urllib.parse.quote(str(phone)),
+                                       text=urllib.parse.quote(msg), key=key)
+            status, body = _post(url)
+            print(f"[notify] whatsapp -> HTTP {status} {body[:80]}")
+            return status == 200
+        print("[error] no delivery channel configured (telegram_user or phone+key)")
+        return False
+    except Exception as e:
+        print(f"[error] notify send failed: {e}")
+        return False
+
+
+def main():
+    dry_run = "--dry-run" in sys.argv
+    cfg = load_json(CONFIG_FILE, {})
+    user, phone, key = resolve_credentials(cfg)
+    state = load_json(STATE_FILE, {"positions": {}, "last_alert": {}})
+    now = datetime.now(timezone.utc)
+    fired_this_run = set()   # one signal per pair per run (cooldown handles cross-run dedup)
+
+    fired = 0
+    targets = [(p, "yahoo", p) for p in PAIRS] + [("XAU-USD", "binance", XAU_PROXY["symbol"])]
+    for pair, source, _sym in targets:
+        try:
+            close = fetch_xau_proxy() if source == "binance" else fetch_close(pair)
+        except Exception as e:
+            print(f"[warn] {pair}: data fetch failed ({e})")
+            continue
+
+        r = rsi(close)
+        e200 = ema(close, EMA_TREND)
+        last_r  = float(r.iloc[-1])
+        prev_r  = float(r.iloc[-2]) if len(r) > 1 else float("nan")
+        price   = float(close.iloc[-1])
+        above   = bool(price > float(e200.iloc[-1]))
+
+        pos = state["positions"].get(pair)          # {"entry_ts","entry_price"}
+        last_alert = state["last_alert"].get(pair)  # iso ts of last BUY alert
+
+        def hours_since(iso):
+            try:
+                return (now - datetime.fromisoformat(iso)).total_seconds() / 3600
+            except Exception:
+                return 1e9
+
+        msg = None
+
+        # --- BUY trigger: fresh cross-under of ENTRY_TH while in uptrend ---
+        crossed_under = (prev_r >= ENTRY_TH) and (last_r < ENTRY_TH)
+        cooldown_ok = hours_since(last_alert) > COOLDOWN_H if last_alert else True
+        cooldown_ok = cooldown_ok and pair not in fired_this_run
+        if crossed_under and above and cooldown_ok:
+            msg = ("\U0001F5BFE TRADE SIGNAL \u2014 BUY\n"
+                   f"{pair} @ {price:,.2f}\n"
+                   f"RSI(14): {last_r:.1f} (dip-buy zone < {ENTRY_TH:.0f})\n"
+                   "Trend: above EMA200 OK\n"
+                   f"Exit guidance: RSI > {EXIT_TH:.0f} or hold {MAX_HOLD_H}h")
+            state["positions"][pair] = {"entry_ts": now.isoformat(), "entry_price": price}
+            state["last_alert"][pair] = now.isoformat()
+
+        # --- EXIT trigger: open position, RSI recovered past EXIT_TH ---
+        elif pos and last_r > EXIT_TH:
+            chg = (price / pos["entry_price"] - 1) * 100 if pos.get("entry_price") else 0
+            msg = ("\U0001F5BFE TRADE SIGNAL \u2014 EXIT\n"
+                   f"{pair} @ {price:,.2f}\n"
+                   f"RSI recovered to {last_r:.1f} (> {EXIT_TH:.0f})\n"
+                   f"P&L since entry: {chg:+.2f}%")
+            del state["positions"][pair]
+
+        # --- EXIT trigger: timeout (position older than MAX_HOLD_H) ---
+        elif pos and hours_since(pos.get("entry_ts", "")) > MAX_HOLD_H:
+            chg = (price / pos["entry_price"] - 1) * 100 if pos.get("entry_price") else 0
+            msg = ("\U0001F5BFE TRADE SIGNAL \u2014 EXIT (timeout)\n"
+                   f"{pair} @ {price:,.2f}\n"
+                   f"Held > {MAX_HOLD_H}h, RSI now {last_r:.1f}\n"
+                   f"P&L since entry: {chg:+.2f}%")
+            del state["positions"][pair]
+
+        if msg:
+            ok = send_notify(msg, user, phone, key, dry_run)
+            print(f"[{'ok' if ok else 'FAIL'}] {pair} signal sent")
+            fired += 1
+            fired_this_run.add(pair)
+        # --- LUK-style strategy scan (daily OHLC, Lead-list pullback-reclaim) ---
+        # XAU proxy has no Yahoo OHLC → skip; crypto pairs get the full Luk scan.
+        luk = None
+        if source != "binance":
+            try:
+                ohlc = fetch_ohlc(pair)
+                if {"High", "Low"}.issubset(ohlc.columns) and len(ohlc) >= 60:
+                    luk = luk_scan(ohlc)
+            except Exception as e:
+                print(f"[warn] {pair}: Luk scan failed ({e})")
+
+        if luk and luk["signal"] and not msg:
+            last_luk = state["last_alert"].get("luk:" + pair)
+            cooldown_ok2 = hours_since(last_luk) > 48 if last_luk else True
+            if cooldown_ok2 and pair not in fired_this_run:
+                msg = ("\U0001F5BFE TRADE SIGNAL \u2014 LUK PULLBACK BUY\n"
+                       f"{pair} @ {price:,.2f}\n"
+                       "Lead list OK (9>21>50) + reclaim of rising 9 EMA\n"
+                       f"Suggested stop: {luk['stop']:,.2f} ({luk['risk_pct']:.1f}% risk)\n"
+                       "Trail below the 9 EMA like Martin Luk")
+                state["last_alert"]["luk:" + pair] = now.isoformat()
+
+        if luk and not msg:
+            status = "LEAD" if luk["lead"] else "not-lead"
+            print(f"[luk ] {pair}: {status} dist9={luk['dist9']:+.2f}% signal={'Y' if luk['signal'] else 'n'}")
+
+        # --- Strategy C: EW + Fib confluence on liquidity sweeps (daily bars) ---
+        ewc_res = None
+        try:
+            dd = fetch_daily_ohlc(pair, source)
+            ewc_res = ewc_scan(dd)
+        except Exception as e:
+            print(f"[warn] {pair}: EW/Fib scan failed ({e})")
+
+        if ewc_res and not msg:
+            last_e = state["last_alert"].get("ewc:" + pair)
+            cool_e = hours_since(last_e) > EWC_COOLDOWN_H if last_e else True
+            if cool_e and pair not in fired_this_run:
+                side = ewc_res["side"]
+                emoji = "\U0001F7E2" if side == "long" else "\U0001F534"
+                label = "LONG (sweep + fib confluence)" if side == "long" else "SHORT (impulse fade)"
+                msg = ("\U0001F30A TRADE SIGNAL \u2014 EW+FIB\n"
+                       f"{emoji} {pair} \u2014 {label}\n"
+                       f"@ {ewc_res['price']:,.2f}\n"
+                       + (f"retrace {ewc_res['retrace']*100:.0f}% of impulse, {ewc_res['zones']} fib zones\n" if side == "long" else "")
+                       + f"Suggested stop: {ewc_res['stop']:,.2f} ({ewc_res['risk_pct']:.1f}% risk)")
+                state["last_alert"]["ewc:" + pair] = now.isoformat()
+
+        if msg:
+            ok = send_notify(msg, user, phone, key, dry_run)
+            print(f"[{'ok' if ok else 'FAIL'}] {pair} signal sent")
+            fired += 1
+            fired_this_run.add(pair)
+        elif not luk or not luk["lead"]:
+            pass  # status already printed above
+
+        if not msg:
+            print(f"[scan] {pair}: price={price:,.2f} RSI={last_r:.1f} aboveEMA200={'Y' if above else 'N'} pos={'open' if pos else '-'}")
+
+    STATE_FILE.write_text(json.dumps(state))
+    print(f"\nScanned {len(PAIRS)} pairs. Signals fired: {fired}. Open positions tracked: {len(state['positions'])}")
+
+
+if __name__ == "__main__":
+    main()
