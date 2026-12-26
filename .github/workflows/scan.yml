@@ -1,6 +1,8 @@
 name: Daily Trade Signal Scan
 
 on:
+  push:                         # temporary: forces registration on next push
+    branches: [master]
   schedule:
     - cron: "0 13 * * *"      # 21:00 Malaysia (MYT = UTC+8), daily after market close
   workflow_dispatch:           # lets you trigger a run manually from the Actions tab
