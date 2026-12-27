@@ -533,8 +533,8 @@ def main():
             except Exception as e:
                 print(f"[warn] {pair}: derivatives fetch failed ({e})")
         deriv_line = _deriv_line(deriv) if deriv else None
-        if deriv and not dry_run:   # one-line diagnostic when live (not --dry-run)
-            print(f"[deriv] {pair}: {deriv_line}")
+        if not dry_run:             # TEMP diagnostic: always log raw deriv result in CI
+            print(f"[deriv-probe] {pair}: {'None' if deriv is None else deriv}")
 
         pos = state["positions"].get(pair)          # {"entry_ts","entry_price"}
         last_alert = state["last_alert"].get(pair)  # iso ts of last BUY alert
