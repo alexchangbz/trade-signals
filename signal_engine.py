@@ -468,24 +468,32 @@ def send_notify(msg, user, phone, key, dry_run):
             body = resp.read(200).decode("utf-8", "replace")
             return resp.status, body
 
-    try:
-        if user:
+    # Primary -> Telegram; on any failure (incl. transient HTTP 5xx), fall back to WhatsApp.
+    if user:
+        try:
             url = TELEGRAM_URL.format(user=urllib.parse.quote(str(user)),
                                       text=urllib.parse.quote(msg))
             status, body = _post(url)
             print(f"[notify] telegram -> HTTP {status} {body[:80]}")
-            return status == 200
-        if phone and key:
+            if status == 200:
+                return True
+        except Exception as e:
+            print(f"[error] telegram send failed ({e}); trying WhatsApp fallback")
+
+    if phone and key:
+        try:
             url = CALLMEBOT_URL.format(phone=urllib.parse.quote(str(phone)),
                                        text=urllib.parse.quote(msg), key=key)
             status, body = _post(url)
             print(f"[notify] whatsapp -> HTTP {status} {body[:80]}")
-            return status == 200
+            if status == 200:
+                return True
+        except Exception as e:
+            print(f"[error] whatsapp send failed ({e})")
+
+    if not user and not (phone and key):
         print("[error] no delivery channel configured (telegram_user or phone+key)")
-        return False
-    except Exception as e:
-        print(f"[error] notify send failed: {e}")
-        return False
+    return False
 
 
 def send_test(user, phone, key, cfg):
