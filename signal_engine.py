@@ -10,7 +10,7 @@ Usage:
   python signal_engine.py --dry-run  # print messages instead of sending WhatsApp
 """
 import sys, json, urllib.parse, urllib.request, urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -526,6 +526,103 @@ def send_test(user, phone, key, cfg):
     return send_notify(msg, user, phone, key, "--dry-run" in sys.argv)
 
 
+# ---------------- daily morning briefing ----------------
+MYT_OFFSET_H = 8          # Malaysia Time = UTC+8 (no DST)
+
+
+def _myt(now_utc):
+    """Convert a UTC datetime to MYT (UTC+8)."""
+    return now_utc + timedelta(hours=MYT_OFFSET_H)
+
+
+def build_summary(state, cfg, user, phone, key, dry_run):
+    """Morning market-analysis digest: per-pair price/24h-change, daily+weekly RSI,
+    trend vs EMA200, sentiment. One Telegram message sent ~8:30am MYT."""
+    now_utc = datetime.now(timezone.utc)
+    myt = _myt(now_utc)
+
+    fg = fetch_fear_greed()
+    lines = [f"\U0001F305 MORNING MARKET BRIEFING",
+             f"{myt:%a %d %b %Y} \u2014 {myt:%H:%M} MYT"]
+
+    # global sentiment header
+    if fg:
+        lines.append(f"\U0001F630 Fear & Greed: {fg['value']} \u2014 {fg['label']}")
+    lines.append("")   # spacer before pairs
+
+    for pair in PAIRS + ["XAU-USD"]:
+        try:
+            if pair == "XAU-USD":
+                dclose = fetch_xau_proxy()          # hourly proxy; use last 24 candles for 24h change
+                source = "binance"
+            else:
+                dclose = fetch_close(pair, "1d")    # daily closes (today's bar is live)
+                source = "yahoo"
+        except Exception as e:
+            lines.append(f"\u26aa {pair}: data unavailable ({type(e).__name__})")
+            continue
+
+        try:
+            price = float(dclose.iloc[-1])
+            # change vs prior bar: crypto daily = last-day move; XAU hourly proxy = last-24candle move
+            if len(dclose) >= 2:
+                ref_idx = -2 if source != "binance" else min(-2, -(25))   # gold: ~24 candles back
+                chg_24h = (price / float(dclose.iloc[ref_idx]) - 1) * 100
+            else:
+                chg_24h = None
+        except Exception:
+            price, chg_24h = 0.0, None
+
+        # daily + weekly RSI and trend filter
+        try:
+            drsi = float(rsi(dclose).iloc[-1])
+        except Exception:
+            drsi = float("nan")
+        try:
+            wclose = fetch_close(pair, "1wk") if source != "binance" else None
+            wrsi = float(rsi(wclose).iloc[-1]) if (wclose is not None and len(wclose) >= 30) else float("nan")
+        except Exception:
+            wrsi = float("nan")
+        try:
+            above = bool(price > float(ema(dclose, EMA_TREND).iloc[-1]))
+        except Exception:
+            above = False
+
+        # sentiment (crypto pairs only; XAU proxy has no OKX perp)
+        deriv = fetch_derivatives(pair, state) if source != "binance" else None
+
+        head = f"{pair}   {_fmt_px(price)}"
+        if chg_24h is not None:
+            arrow = "\u25b2" if chg_24h >= 0 else "\u25bc"
+            head += f"   {arrow}{chg_24h:+.1f}%"
+
+        rsi_d = f"D {drsi:.0f}" if drsi == drsi else "D n/a"
+        rsi_w = f"W {wrsi:.0f}" if wrsi == wrsi else "W n/a"
+        trend = "\u2705 above EMA200" if above else "\u26a0\ufe0f below EMA200"
+
+        lines.append(head)
+        lines.append(f"   RSI {rsi_d} / {rsi_w} \u00b7 trend: {trend}")
+        dline = _deriv_line(deriv) if deriv else None
+        if dline:
+            lines.append(f"   {dline}")
+        lines.append("")
+
+    msg = "\n".join(lines).strip()
+    return send_notify(msg, user, phone, key, dry_run)
+
+
+def summary_main():
+    """Entry point for the morning-briefing workflow (--summary)."""
+    dry = "--dry-run" in sys.argv or "--dry" in sys.argv
+    cfg = load_json(CONFIG_FILE, {})
+    user, phone, key = resolve_credentials(cfg)
+    state = load_json(STATE_FILE, {"positions": {}, "last_alert": {}})
+    ok = build_summary(state, cfg, user, phone, key, dry)
+    print(f"[summary] sent={'yes' if ok else 'no'}")
+    return 0
+
+
+
 def main():
     dry_run = "--dry-run" in sys.argv
     cfg = load_json(CONFIG_FILE, {})
@@ -804,4 +901,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--summary" in sys.argv:
+        summary_main()
+    else:
+        main()

@@ -1,0 +1,36 @@
+name: Morning Market Briefing (daily)
+
+on:
+  schedule:
+    # 00:30 UTC == 08:30 MYT (Malaysia, UTC+8, no DST). The analysis reflects the
+    # market as of ~8am MYT (the 8am cut-off): daily bar close-up-to-now + current funding.
+    - cron: "30 0 * * *"
+  workflow_dispatch:            # manual trigger from the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Build + send morning briefing
+        env:
+          CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
+          CALLMEBOT_PHONE: ${{ secrets.CALLMEBOT_PHONE }}
+          CALLMEBOT_KEY:   ${{ secrets.CALLMEBOT_KEY }}
+        run: python signal_engine.py --summary
+
+      - name: Show summary in log
+        if: always()
+        run: echo "Morning briefing sent. See the step log above."
