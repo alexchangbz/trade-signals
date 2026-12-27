@@ -58,9 +58,15 @@ KOENZ_RANGE_LB     = 60      # lookback for range-top/bottom target
 MTF_TIMEFRAMES = [("15m", "15min"), ("1h", "60min"), ("4h", "240min")]  # label -> yf interval token
 
 # --- Take-profit derivation (risk-reward from stop distance) ---
-RR_LONG   = 2.0    # long TP = entry + RR * (entry - stop)   -> 2R reward target
-RR_SHORT  = 1.5    # short TP = entry - RR * (stop - entry)  -> tighter on shorts
-TP_DEC    = None   # auto-decimal-place by price magnitude
+# Swing-trader targets: hold positions for days, so reward is generous and scaled
+# by timeframe. Intraday stops are tight, so we also floor TP at a minimum % of price
+# to guarantee a meaningful multi-day target regardless of how small the stop is.
+RR_LONG   = 2.0    # base long RR (RSI dip-buy on hourly chart)
+RR_SHORT  = 1.5    # base short RR
+TF_RR     = {"15m": 3.0, "1h": 4.0, "4h": 6.0}   # multi-TF strategies: bigger targets up the TFs
+MIN_TP_PCT = {"15m": 0.04, "1h": 0.06, "4h": 0.10}  # TF-scaled floor: scalp ~4%, swing ~10%
+DEF_MIN_TP = 0.06   # default floor when no timeframe (RSI hourly dip-buy)
+TP_DEC    = None
 
 STATE_FILE = Path(__file__).parent / "state.json"
 CONFIG_FILE = Path(__file__).parent / "config.json"
@@ -297,14 +303,26 @@ def koenz_scan(d):
     return None
 
 
-def _tp_from_stop(entry, stop, side):
-    """Derive take-profit from the stop distance using a fixed risk-reward ratio.
-    Long:  TP = entry + RR_LONG * (entry - stop)
-    Short: TP = entry - RR_SHORT * (stop - entry)"""
+def _tp_from_stop(entry, stop, side, tf=None):
+    """Derive take-profit from the stop distance, scaled by timeframe for swing holds.
+
+    Reward multiple: TF_RR[tf] if a multi-TF strategy passed `tf`, else base RR_LONG/RR_SHORT.
+    Then floor the target at MIN_TP_PCT of price so intraday-tight stops still yield a
+    meaningful multi-day take-profit (e.g. 15m stop is <0.5% but TP aims for >= +5%).
+
+      Long:  TP = max(entry + RR*(entry-stop), entry * (1 + MIN_TP_PCT))
+      Short: TP = min(entry - RR*(stop-entry), entry * (1 - MIN_TP_PCT))"""
+    minpct = MIN_TP_PCT.get(tf, DEF_MIN_TP) if tf else DEF_MIN_TP   # TF-scaled floor
+    rr = TF_RR.get(tf) if tf else None                              # TF-aware reward multiple
     if side == "short":
-        return stop - RR_SHORT * (stop - entry) if False else entry - RR_SHORT * (stop - entry)
-    # long
-    return entry + RR_LONG * (entry - stop)
+        rr = rr or RR_SHORT
+        tp = entry - rr * (stop - entry)
+        floor = entry * (1 - minpct)             # short TP must be at least minpct below entry
+        return min(tp, floor)                      # take the LOWER of the two (bigger reward)
+    rr = rr or RR_LONG
+    tp = entry + rr * (entry - stop)
+    floor = entry * (1 + minpct)                  # long TP must be at least minpct above entry
+    return max(tp, floor)                          # take the HIGHER of the two (bigger reward)
 
 
 def _fmt_px(x):
@@ -507,7 +525,7 @@ def main():
                 print(f"[warn] {pair}: Luk scan ({tf}) failed ({e})")
 
         if luk and pair not in fired_this_run:
-            _sl = luk["stop"]; _tp = _tp_from_stop(price, _sl, "long")
+            _sl = luk["stop"]; _tp = _tp_from_stop(price, _sl, "long", luk_tf)
             lf = add_signal("\U0001F5FF TRADE SIGNAL \u2014 LUK PULLBACK BUY",
                 [f"{pair} [{luk_tf}] \u2014 LONG (lead-list pullback reclaim)",
                  f"Lead list OK (9>21>50) + reclaim of rising 9 EMA on {luk_tf}",
@@ -537,7 +555,7 @@ def main():
                      if confluence and side == "long"
                      else "\U0001F680 TRADE SIGNAL \u2014 KOENZ BREAKOUT")
             _ep = koz["price"]; _sl = koz["stop"]
-            _tp = _tp_from_stop(_ep, _sl, side)
+            _tp = _tp_from_stop(_ep, _sl, side, koz_tf)
             lines = [f"{emoji} {pair} [{koz_tf}] \u2014 {'LONG' if side=='long' else 'SHORT'} breakout",
                      f"Trigger: {koz['trigger']}" + ("  |  bias=up (range/uptrend)" if side=="long" else "  |  bias=down (wave-3-down)"),
                      f"\U0001F4B2 Entry: {_fmt_px(_ep)}",
@@ -564,7 +582,7 @@ def main():
             emoji = "\U0001F7E2" if side == "long" else "\U0001F534"
             label = f"LONG (sweep + fib confluence) [{ewc_tf}]" if side == "long" else f"SHORT (impulse fade) [{ewc_tf}]"
             _ep = ewc_res["price"]; _sl = ewc_res["stop"]
-            _tp = _tp_from_stop(_ep, _sl, side)
+            _tp = _tp_from_stop(_ep, _sl, side, ewc_tf)
             lines = [f"{emoji} {pair} \u2014 {label}", f"\U0001F4B2 Entry: {_fmt_px(_ep)}",
                      f"\U0001F6D1 Stop-loss: {_fmt_px(_sl)} ({ewc_res['risk_pct']:.1f}% risk)",
                      f"\U0001F3AF Take-profit: {_fmt_px(_tp)} ({'+' if side=='long' else '-'}{abs(_tp-_ep)/_ep*100:.1f}% / {RR_LONG if side=='long' else RR_SHORT:.1f}R)"]
