@@ -9,7 +9,7 @@ Usage:
   python signal_engine.py            # scan pairs + send WhatsApp alerts for new signals
   python signal_engine.py --dry-run  # print messages instead of sending WhatsApp
 """
-import sys, json, urllib.parse, urllib.request
+import sys, json, urllib.parse, urllib.request, urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -364,6 +364,74 @@ def fetch_ohlc_tf(pair, source, tf):
     return out.dropna()
 
 
+def _binance_get(path, params=None, timeout=8):
+    """GET a Binance futures endpoint. Returns parsed JSON, or None on any failure.
+    (futures data is optional sentiment context — a miss just omits the overlay.)"""
+    import urllib.request as ur
+    qs = ""
+    if params:
+        qs = "?" + "&".join(f"{k}={urllib.parse.quote(str(v))}" for k, v in params.items())
+    url = f"https://fapi.binance.com{path}{qs}"
+    try:
+        req = ur.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+        with ur.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except Exception:
+        return None
+
+
+def fetch_derivatives(pair):
+    """Free Binance-futures sentiment snapshot for a crypto pair (no API key).
+
+    Returns dict {funding, oi_change_pct} or None if unavailable.
+      funding       : current perp funding rate in %/8h (0.01 = 0.01%). +ve = longs pay shorts.
+      oi_change_pct : open-interest change over the last ~24h (%). Rising OI confirms a trend;
+                      falling OI into a move suggests short-covering / weak conviction.
+
+    Only crypto pairs have Binance perps (XAU/PAXG is spot-only) -> returns None for those."""
+    base = pair.replace("-USD", "").replace("-", "")   # BTC-USD -> BTC ; futures symbol = BASE+"USDT"
+    sym = base + "USDT"
+    out = {"funding": None, "oi_change_pct": None}
+
+    # --- funding rate (current period) ---
+    try:
+        pi = _binance_get("/fapi/v1/premiumIndex", {"symbol": sym})
+        if isinstance(pi, dict) and "lastFundingRate" in pi:
+            out["funding"] = float(pi["lastFundingRate"]) * 100.0   # fraction -> % per 8h
+    except Exception:
+        pass
+
+    # --- open-interest change over last ~24h (6 x 4h buckets) ---
+    try:
+        oi = _binance_get("/futures/data/openInterestHist", {"symbol": sym, "period": "4h", "limit": 7})
+        if isinstance(oi, list) and len(oi) >= 2:
+            first = float(oi[0]["sumOpenInterest"]); last = float(oi[-1]["sumOpenInterest"])
+            if first > 0:
+                out["oi_change_pct"] = (last / first - 1) * 100.0
+    except Exception:
+        pass
+
+    return out if (out["funding"] is not None or out["oi_change_pct"] is not None) else None
+
+
+def _deriv_line(d):
+    """Human-readable one-line sentiment summary from a derivatives snapshot."""
+    parts = []
+    if d.get("funding") is not None:
+        f = d["funding"]
+        side = "longs pay" if f >= 0 else "shorts pay"
+        tag = ""
+        if abs(f) < 0.01:   tag = ", neutral"
+        elif f > 0.05:      tag = ", longs crowded ⚠️"
+        elif f < -0.03:     tag = ", shorts paying (bearish hedge)"
+        parts.append(f"Funding {f:+.3f}%/8h ({side}){tag}")
+    if d.get("oi_change_pct") is not None:
+        o = d["oi_change_pct"]
+        tag = "rising OI ✅" if o > 2 else ("falling OI ⚠️" if o < -2 else "flat OI")
+        parts.append(f"OI {o:+.1f}%/24h ({tag})")
+    return " | ".join(parts)
+
+
 # ---------------- whatsapp ----------------
 def resolve_credentials(cfg):
     """Delivery credentials. Precedence: config.json explicit values -> env vars.
@@ -456,6 +524,15 @@ def main():
         prev_r  = float(r.iloc[-2]) if len(r) > 1 else float("nan")
         price   = float(close.iloc[-1])
         above   = bool(price > float(e200.iloc[-1]))
+
+        # --- Derivatives sentiment overlay (free Binance futures; crypto pairs only) ---
+        deriv = None
+        if source != "binance":   # XAU/PAXG is spot-only, no perp funding/OI
+            try:
+                deriv = fetch_derivatives(pair)
+            except Exception as e:
+                print(f"[warn] {pair}: derivatives fetch failed ({e})")
+        deriv_line = _deriv_line(deriv) if deriv else None
 
         pos = state["positions"].get(pair)          # {"entry_ts","entry_price"}
         last_alert = state["last_alert"].get(pair)  # iso ts of last BUY alert
@@ -592,6 +669,8 @@ def main():
 
         # ── emit every collected signal as its own Telegram message (Option 2) ──
         for header, lines in signals:
+            if deriv_line and "Sentiment:" not in "\n".join(lines):
+                lines = list(lines) + [f"\U0001F4CA Sentiment: {deriv_line}"]
             msg = header + "\n" + "\n".join(lines)
             ok = send_notify(msg, user, phone, key, dry_run)
             tag = header.split("\u2014")[-1].strip() if "\u2014" in header else header
