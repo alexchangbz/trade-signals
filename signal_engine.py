@@ -364,14 +364,9 @@ def fetch_ohlc_tf(pair, source, tf):
     return out.dropna()
 
 
-def _binance_get(path, params=None, timeout=8):
-    """GET a Binance futures endpoint. Returns parsed JSON, or None on any failure.
-    (futures data is optional sentiment context — a miss just omits the overlay.)"""
+def _json_get(url, timeout=8):
+    """GET a JSON URL; return parsed dict/list or None on any failure."""
     import urllib.request as ur
-    qs = ""
-    if params:
-        qs = "?" + "&".join(f"{k}={urllib.parse.quote(str(v))}" for k, v in params.items())
-    url = f"https://fapi.binance.com{path}{qs}"
     try:
         req = ur.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
         with ur.urlopen(req, timeout=timeout) as r:
@@ -380,38 +375,70 @@ def _binance_get(path, params=None, timeout=8):
         return None
 
 
-def fetch_derivatives(pair):
-    """Free Binance-futures sentiment snapshot for a crypto pair (no API key).
+def _okx_inst(pair):
+    """Map our pair id to an OKX swap instrumentId (BTC-USD -> BTC-USDT-SWAP)."""
+    base = pair.replace("-USD", "").replace("-", "")   # BTC-USD -> BTC
+    return base + "-USDT-SWAP"
 
-    Returns dict {funding, oi_change_pct} or None if unavailable.
+
+def fetch_derivatives(pair, state=None):
+    """Free derivatives sentiment for a crypto pair via OKX (no geo-block from CI).
+
+    Returns {funding, oi_change_pct} or None.
       funding       : current perp funding rate in %/8h (0.01 = 0.01%). +ve = longs pay shorts.
-      oi_change_pct : open-interest change over the last ~24h (%). Rising OI confirms a trend;
-                      falling OI into a move suggests short-covering / weak conviction.
+      oi_change_pct : open-interest change over ~24h (%), from a stored baseline snapshot.
 
-    Only crypto pairs have Binance perps (XAU/PAXG is spot-only) -> returns None for those."""
-    base = pair.replace("-USD", "").replace("-", "")   # BTC-USD -> BTC ; futures symbol = BASE+"USDT"
-    sym = base + "USDT"
+    OKX endpoints (public, key-less): /api/v5/public/funding-rate and /open-interest."""
+    inst = _okx_inst(pair)
     out = {"funding": None, "oi_change_pct": None}
 
-    # --- funding rate (current period) ---
-    try:
-        pi = _binance_get("/fapi/v1/premiumIndex", {"symbol": sym})
-        if isinstance(pi, dict) and "lastFundingRate" in pi:
-            out["funding"] = float(pi["lastFundingRate"]) * 100.0   # fraction -> % per 8h
-    except Exception:
-        pass
+    # --- funding rate (current period), %/8h ---
+    fr = _json_get(f"https://www.okx.com/api/v5/public/funding-rate?instId={inst}")
+    if isinstance(fr, dict) and fr.get("data"):
+        try:
+            out["funding"] = float(fr["data"][0]["fundingRate"]) * 100.0   # fraction -> % per 8h
+        except Exception:
+            pass
 
-    # --- open-interest change over last ~24h (6 x 4h buckets) ---
-    try:
-        oi = _binance_get("/futures/data/openInterestHist", {"symbol": sym, "period": "4h", "limit": 7})
-        if isinstance(oi, list) and len(oi) >= 2:
-            first = float(oi[0]["sumOpenInterest"]); last = float(oi[-1]["sumOpenInterest"])
-            if first > 0:
-                out["oi_change_pct"] = (last / first - 1) * 100.0
-    except Exception:
-        pass
+    # --- open interest change over ~24h via stored baseline in state.json ---
+    oi = _json_get(f"https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId={inst}")
+    cur_oi = None
+    if isinstance(oi, dict) and oi.get("data"):
+        try:
+            cur_oi = float(oi["data"][0]["oiCcy"])
+        except Exception:
+            pass
+
+    if cur_oi is not None and state is not None:
+        key = f"oi_base:{pair}"
+        base = state.get(key) or {}
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        try:
+            b = float(base["oi"]) if base else None
+            base_ts = base.get("ts", 0)
+        except (TypeError, ValueError, KeyError):
+            b, base_ts = None, 0
+        age_h = (now_ms - base_ts) / 3_600_000 if base_ts else 1e9
+        if not base or b is None or age_h >= 20:
+            # seed/refresh the ~24h-ago reference; no change% yet this scan
+            state[key] = {"oi": cur_oi, "ts": now_ms}
+        elif b > 0:
+            out["oi_change_pct"] = (cur_oi / b - 1) * 100.0
 
     return out if (out["funding"] is not None or out["oi_change_pct"] is not None) else None
+
+
+def fetch_fear_greed():
+    """Crypto Fear & Greed Index from alternative.me (global, daily). Free + no key.
+    Returns {value:int, label:str} or None."""
+    d = _json_get("https://api.alternative.me/fng/?limit=1")
+    if isinstance(d, dict) and d.get("data"):
+        try:
+            row = d["data"][0]
+            return {"value": int(row["value"]), "label": row.get("value_classification", "")}
+        except Exception:
+            pass
+    return None
 
 
 def _deriv_line(d):
@@ -507,6 +534,15 @@ def main():
         return
     state = load_json(STATE_FILE, {"positions": {}, "last_alert": {}})
     now = datetime.now(timezone.utc)
+
+    # --- Global crypto Fear & Greed Index (alternative.me), fetched once per run ---
+    fg = fetch_fear_greed()
+    if fg:
+        v, lab = fg["value"], fg["label"]
+        fg_line = f"{v} — {lab}"
+        print(f"[feargreed] {fg_line}")
+    else:
+        fg_line = None
     fired_this_run = set()   # one signal per pair per run (cooldown handles cross-run dedup)
 
     fired = 0
@@ -525,16 +561,16 @@ def main():
         price   = float(close.iloc[-1])
         above   = bool(price > float(e200.iloc[-1]))
 
-        # --- Derivatives sentiment overlay (free Binance futures; crypto pairs only) ---
+        # --- Derivatives sentiment overlay (OKX perp funding + OI; crypto pairs only) ---
         deriv = None
         if source != "binance":   # XAU/PAXG is spot-only, no perp funding/OI
             try:
-                deriv = fetch_derivatives(pair)
+                deriv = fetch_derivatives(pair, state)
             except Exception as e:
                 print(f"[warn] {pair}: derivatives fetch failed ({e})")
         deriv_line = _deriv_line(deriv) if deriv else None
-        if not dry_run:             # TEMP diagnostic: always log raw deriv result in CI
-            print(f"[deriv-probe] {pair}: {'None' if deriv is None else deriv}")
+        if not dry_run:               # one-line sentiment diagnostic per pair (live runs only)
+            print(f"[sentiment] {pair}: {_deriv_line(deriv) if deriv else 'n/a'}")
 
         pos = state["positions"].get(pair)          # {"entry_ts","entry_price"}
         last_alert = state["last_alert"].get(pair)  # iso ts of last BUY alert
@@ -673,6 +709,8 @@ def main():
         for header, lines in signals:
             if deriv_line and "Sentiment:" not in "\n".join(lines):
                 lines = list(lines) + [f"\U0001F4CA Sentiment: {deriv_line}"]
+            if fg_line and "Fear & Greed:" not in "\n".join(lines):
+                lines = list(lines) + [f"\U0001F630 Fear & Greed: {fg_line}"]
             msg = header + "\n" + "\n".join(lines)
             ok = send_notify(msg, user, phone, key, dry_run)
             tag = header.split("\u2014")[-1].strip() if "\u2014" in header else header
