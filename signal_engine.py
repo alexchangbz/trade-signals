@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Trade Signal Engine - dip-buy-in-uptrend strategy with CallMeBot WhatsApp alerts.
+"""Trade Signal Engine - dip-buy-in-uptrend strategy with CallMeBot Telegram alerts.
 
 Strategy (backtest-validated on BTC/AVAX/ETH/LINK 2024-2026):
   BUY when RSI(14) crosses under ENTRY_TH while price is ABOVE EMA200 (trend filter).
   EXIT guidance: RSI recovers above EXIT_TH, or MAX_HOLD_H hours timeout.
 
 Usage:
-  python signal_engine.py            # scan pairs + send WhatsApp alerts for new signals
-  python signal_engine.py --dry-run  # print messages instead of sending WhatsApp
+  python signal_engine.py            # scan pairs + send Telegram alerts for new signals
+  python signal_engine.py --dry-run  # print messages instead of sending (Telegram)
 """
-import sys, json, urllib.parse, urllib.request, urllib.error
+import sys, time, json, urllib.parse, urllib.request, urllib.error
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -69,10 +69,6 @@ DEF_MIN_TP = 0.06   # default TP floor when no timeframe is given
 
 STATE_FILE = Path(__file__).parent / "state.json"
 CONFIG_FILE = Path(__file__).parent / "config.json"
-
-CALLMEBOT_URL = ("https://api.callmebot.com/whatsapp.php"
-                 "?phone={phone}&text={text}&apikey={key}")
-
 
 TELEGRAM_URL = ("https://api.callmebot.com/text.php"
                 "?user={user}&text={text}&html=yes")
@@ -433,31 +429,23 @@ def _deriv_line(d):
     return " | ".join(parts)
 
 
-# ---------------- whatsapp ----------------
+# ---------------- delivery (CallMeBot Telegram) ----------------
 def resolve_credentials(cfg):
-    """Delivery credentials. Precedence: config.json explicit values -> env vars.
+    """Delivery target. Precedence: config.json telegram_user -> CALLMEBOT_USER env var.
 
-    Telegram (primary): CALLMEBOT_USER  e.g. @alexchangbz   (no API key needed)
-    WhatsApp (fallback): CALLMEBOT_PHONE + CALLMEBOT_KEY
-    Secrets live in env, so the repo can be pushed to GitHub safely."""
+    Telegram only (CallMeBot text.php) — no API key needed; the secret lives in env so the
+    repo can be pushed to GitHub safely."""
     import os
     user = str(cfg.get("telegram_user", "") or "").strip()
     if not user:
         user = os.environ.get("CALLMEBOT_USER", "").strip()
-    phone = str(cfg.get("callmebot_phone", "") or "").strip()
-    key   = str(cfg.get("callmebot_key", "") or "").strip()
-    if not phone:
-        phone = os.environ.get("CALLMEBOT_PHONE", "").strip()
-    if not key:
-        key = os.environ.get("CALLMEBOT_KEY", "").strip()
-    return user, phone, key
+    return user
 
 
-def send_notify(msg, user, phone, key, dry_run):
-    """Send one signal via Telegram (primary) or WhatsApp (fallback).
+def send_notify(msg, user, dry_run):
+    """Send one signal via CallMeBot Telegram (text.php). Single channel — no fallback.
 
-    Telegram needs no API key; if CALLMEBOT_USER is set we use text.php.
-    Otherwise fall back to the WhatsApp endpoint when phone+key exist."""
+    Retries up to 3x on transient failures (e.g. the occasional HTTP 5xx from the relay)."""
     if dry_run:
         print("\n--- [DRY-RUN] notify message ---\n" + msg + "\n--- end ---")
         return True
@@ -468,42 +456,35 @@ def send_notify(msg, user, phone, key, dry_run):
             body = resp.read(200).decode("utf-8", "replace")
             return resp.status, body
 
-    # Primary -> Telegram; on any failure (incl. transient HTTP 5xx), fall back to WhatsApp.
-    if user:
+    if not user:
+        print("[error] no telegram_user configured (CALLMEBOT_USER / config.telegram_user)")
+        return False
+
+    url = TELEGRAM_URL.format(user=urllib.parse.quote(str(user)), text=urllib.parse.quote(msg))
+    last_err = None
+    for attempt in range(1, 4):          # up to 3 attempts; the relay 500s are transient
         try:
-            url = TELEGRAM_URL.format(user=urllib.parse.quote(str(user)),
-                                      text=urllib.parse.quote(msg))
             status, body = _post(url)
             print(f"[notify] telegram -> HTTP {status} {body[:80]}")
             if status == 200:
                 return True
+            last_err = f"HTTP {status}"
         except Exception as e:
-            print(f"[error] telegram send failed ({e}); trying WhatsApp fallback")
-
-    if phone and key:
-        try:
-            url = CALLMEBOT_URL.format(phone=urllib.parse.quote(str(phone)),
-                                       text=urllib.parse.quote(msg), key=key)
-            status, body = _post(url)
-            print(f"[notify] whatsapp -> HTTP {status} {body[:80]}")
-            if status == 200:
-                return True
-        except Exception as e:
-            print(f"[error] whatsapp send failed ({e})")
-
-    if not user and not (phone and key):
-        print("[error] no delivery channel configured (telegram_user or phone+key)")
+            last_err = str(e)
+        if attempt < 3:
+            time.sleep(3 * attempt)      # small backoff before retry (3s, then 6s)
+    print(f"[error] telegram send failed after 3 attempts ({last_err})")
     return False
 
 
-def send_test(user, phone, key, cfg):
+def send_test(user, cfg):
     """--send-test: fire one canned signal to prove delivery works end-to-end."""
     msg = ("\U0001F9EA TEST SIGNAL \u2014 trade-signal bot\n"
            "Delivery check from GitHub Actions cloud runner.\n"
            "Pairs: BTC, AVAX, ETH, LINK, XAU/USD\n"
            "Strategies: A (RSI dip) / B (Luk pullback) / C (EW+Fib)\n"
            "If this arrived, the pipeline works 24/7. \u2705")
-    return send_notify(msg, user, phone, key, "--dry-run" in sys.argv)
+    return send_notify(msg, user, "--dry-run" in sys.argv)
 
 
 # ---------------- daily morning briefing ----------------
@@ -515,7 +496,7 @@ def _myt(now_utc):
     return now_utc + timedelta(hours=MYT_OFFSET_H)
 
 
-def build_summary(state, cfg, user, phone, key, dry_run):
+def build_summary(state, cfg, user, dry_run):
     """Morning market-analysis digest: per-pair price/24h-change, daily+weekly RSI,
     trend vs EMA200, sentiment. One Telegram message sent ~8:30am MYT."""
     now_utc = datetime.now(timezone.utc)
@@ -587,16 +568,16 @@ def build_summary(state, cfg, user, phone, key, dry_run):
         lines.append("")
 
     msg = "\n".join(lines).strip()
-    return send_notify(msg, user, phone, key, dry_run)
+    return send_notify(msg, user, dry_run)
 
 
 def summary_main():
     """Entry point for the morning-briefing workflow (--summary)."""
     dry = "--dry-run" in sys.argv or "--dry" in sys.argv
     cfg = load_json(CONFIG_FILE, {})
-    user, phone, key = resolve_credentials(cfg)
+    user = resolve_credentials(cfg)
     state = load_json(STATE_FILE, {"positions": {}, "last_alert": {}})
-    ok = build_summary(state, cfg, user, phone, key, dry)
+    ok = build_summary(state, cfg, user, dry)
     print(f"[summary] sent={'yes' if ok else 'no'}")
     return 0
 
@@ -605,9 +586,9 @@ def summary_main():
 def main():
     dry_run = "--dry-run" in sys.argv
     cfg = load_json(CONFIG_FILE, {})
-    user, phone, key = resolve_credentials(cfg)
+    user = resolve_credentials(cfg)
     if "--send-test" in sys.argv:
-        ok = send_test(user, phone, key, cfg)
+        ok = send_test(user, cfg)
         print(f"[test] delivery {'OK' if ok else 'FAIL'}")
         return
     state = load_json(STATE_FILE, {"positions": {}, "last_alert": {}})
@@ -864,7 +845,7 @@ def main():
                 for row in board:
                     lines.append("  " + row)
             msg = header + "\n" + "\n".join(lines)
-            ok = send_notify(msg, user, phone, key, dry_run)
+            ok = send_notify(msg, user, dry_run)
             tag = header.split("\u2014")[-1].strip() if "\u2014" in header else header
             print(f"[{'ok' if ok else 'FAIL'}] {pair}: {tag}")
             fired += 1
