@@ -47,6 +47,13 @@ EWC_COOLDOWN_H = 24   # min hours between repeated EW signals on same pair
 EWC_ZLO, EWC_ZHI = 0.382, 0.786   # fib retrace zone we want price inside (long) / above (short fade)
 EWC_CONF_TOL = 0.02    # ±2% tolerance to count a fib level as "touched"
 
+# --- Strategy D: Koenz-style Elliott-Wave breakout (range/up or down bias, swing-break trigger) ---
+KOENZ_ZIGZAG_PCT   = 0.02    # zigzag pivot threshold for structure swings (matches backtest best)
+KOENZ_COOLDOWN_H   = 24      # min hours between repeated Koenz breakout signals on same pair
+KOENZ_MAX_HOLD     = 12      # bars before timeout exit (backtest-validated)
+KOENZ_SWING_LB     = 30      # lookback for swing-high/low "key levels"
+KOENZ_RANGE_LB     = 60      # lookback for range-top/bottom target
+
 STATE_FILE = Path(__file__).parent / "state.json"
 CONFIG_FILE = Path(__file__).parent / "config.json"
 
@@ -222,6 +229,65 @@ def luk_scan(d):
             "risk_pct": round(stop_pct, 2), "dist9": round((px - e9i) / e9i * 100, 2)}
 
 
+def koenz_scan(d):
+    """Koenz-style Elliott-Wave breakout scan on daily bars (latest bar only).
+
+    Faithful to Koenz Trading's framework (24-video course + BTC forecast videos):
+      1. DIRECTIONAL BIAS: price vs EMA200 -> 'up'/'down'/neutral (range-or-uptrend bias).
+      2. KEY LEVEL TRIGGER: break above the recent swing high = bullish breakout;
+         break below the recent swing low = bearish breakdown trigger.
+      3. WAVE-COUNT VALIDITY (his signature tell): skip a long if the prior structure is a
+         deep wave-4 retrace (~0.618) -> a likely breakout TRAP (the 'rare reversal' filter).
+    Returns dict {side, price, stop, risk_pct, trigger} or None. Direction = both ways.
+    """
+    c  = d["Close"] if "Close" in d else d["close"]
+    lo = d["Low"]   if "Low"   in d else d["low"]
+    hi = d["High"]  if "High"  in d else d["high"]
+    n  = len(c)
+    if n < KOENZ_RANGE_LB + 5:
+        return None
+    px  = float(c.iloc[-1])
+    e200 = ema(c, EMA_TREND).iloc[-1]
+    bias = "up" if px > float(e200) else ("down" if px < float(e200) else "neutral")
+
+    zz = ew_core.ZigZag(KOENZ_ZIGZAG_PCT)
+    for i in range(n):
+        zz.update(i, float(c.iloc[i]))
+    piv = list(zz.piv)
+
+    hs=[v for ii,v,k in piv if k=="H" and ii>=n-KOENZ_SWING_LB]
+    ls=[v for ii,v,k in piv if k=="L" and ii>=n-KOENZ_SWING_LB]
+    hi_swing = max(hs) if hs else None
+    lo_swing = min(ls) if ls else None
+
+    def deep_wave4():
+        """Koenz's 0.618 wave-4 tell: last confirmed high sits ~61%+ below a prior swing-high top."""
+        hsl=[(ii,v) for ii,v,k in piv if k=="H"]; lsl=[(ii,v) for ii,v,k in piv if k=="L"]
+        if len(hsl)<3 or not lsl: return False
+        top=max(v for _,v in hsl[-3:])
+        prior_low=min((v for ii,v,_k in piv if _k=="L" and ii>hsl[-2][0]), default=None)
+        if prior_low is None: return False
+        span=top-min(v for _,v in lsl) or 1e-9
+        retrace=(top-prior_low)/span
+        return retrace>0.6
+
+    # --- BULLISH breakout: break above swing high, bias not down, not a deep wave-4 trap ---
+    if hi_swing and px > hi_swing*1.001 and bias != "down" and not deep_wave4():
+        stop = min(float(lo.iloc[max(0,n-6):n].min()), hi_swing*0.985) * 0.997
+        risk = max(px - stop, px*0.02)
+        return {"side":"long","price":px,"stop":round(stop,8),
+                "risk_pct":round(risk/px*100,2),"trigger":f"break > {hi_swing:,.2f}"}
+
+    # --- BEARISH breakdown: break below swing low while bias = down (wave-3-down continuation) ---
+    if lo_swing and px < lo_swing*0.999 and bias == "down":
+        stop = max(float(hi.iloc[max(0,n-6):n].max()), lo_swing*1.015) * 1.003
+        risk = max(stop - px, px*0.02)
+        return {"side":"short","price":px,"stop":round(stop,8),
+                "risk_pct":round(risk/px*100,2),"trigger":f"break < {lo_swing:,.2f}"}
+
+    return None
+
+
 # ---------------- whatsapp ----------------
 def resolve_credentials(cfg):
     """Delivery credentials. Precedence: config.json explicit values -> env vars.
@@ -324,46 +390,48 @@ def main():
             except Exception:
                 return 1e9
 
-        msg = None
+        # ── MULTI-SIGNAL COLLECTOR ─────────────────────────────────────────────
+        # Each strategy evaluates independently and may emit its OWN tagged Telegram
+        # message (Option 2). When Luk-lead AND Koenz-breakout agree on direction, the
+        # Koenz signal is upgraded to a CONFLUENCE tag (Option 3) for higher conviction.
+        signals = []   # list of (header, body_lines)
 
-        # --- BUY trigger: fresh cross-under of ENTRY_TH while in uptrend ---
+        def add_signal(header, lines, key, cool_h):
+            last_s = state["last_alert"].get(key)
+            ok_cool = hours_since(last_s) > cool_h if last_s else True
+            if ok_cool:
+                signals.append((header, lines))
+                return True
+            return False
+
+        # --- Strategy A: RSI dip-buy (cross-under ENTRY_TH while above EMA200) ---
         crossed_under = (prev_r >= ENTRY_TH) and (last_r < ENTRY_TH)
-        cooldown_ok = hours_since(last_alert) > COOLDOWN_H if last_alert else True
-        cooldown_ok = cooldown_ok and pair not in fired_this_run
-        if crossed_under and above and cooldown_ok:
-            msg = ("\U0001F5BFE TRADE SIGNAL \u2014 BUY\n"
-                   f"{pair} @ {price:,.2f}\n"
-                   f"RSI(14): {last_r:.1f} (dip-buy zone < {ENTRY_TH:.0f})\n"
-                   "Trend: above EMA200 OK\n"
-                   f"Exit guidance: RSI > {EXIT_TH:.0f} or hold {MAX_HOLD_H}h")
-            state["positions"][pair] = {"entry_ts": now.isoformat(), "entry_price": price}
+        if crossed_under and above and pair not in fired_this_run:
+            add_signal("\U0001F5FF TRADE SIGNAL \u2014 RSI DIP-BUY",
+                [f"{pair} @ {price:,.2f}",
+                 f"RSI(14): {last_r:.1f} (dip-buy zone < {ENTRY_TH:.0f})",
+                 "Trend: above EMA200 OK",
+                 f"Exit guidance: RSI > {EXIT_TH:.0f} or hold {MAX_HOLD_H}h"],
+                pair, COOLDOWN_H)
             state["last_alert"][pair] = now.isoformat()
 
-        # --- EXIT trigger: open position, RSI recovered past EXIT_TH ---
-        elif pos and last_r > EXIT_TH:
+        # --- Strategy A exits (only when no new buy fired) ---
+        if not signals and pos:
+            exit_rsi  = last_r > EXIT_TH
+            exit_time = hours_since(pos.get("entry_ts", "")) > MAX_HOLD_H
             chg = (price / pos["entry_price"] - 1) * 100 if pos.get("entry_price") else 0
-            msg = ("\U0001F5BFE TRADE SIGNAL \u2014 EXIT\n"
-                   f"{pair} @ {price:,.2f}\n"
-                   f"RSI recovered to {last_r:.1f} (> {EXIT_TH:.0f})\n"
-                   f"P&L since entry: {chg:+.2f}%")
-            del state["positions"][pair]
+            if exit_rsi:
+                signals.append(("\U0001F5FF TRADE SIGNAL \u2014 EXIT",
+                    [f"{pair} @ {price:,.2f}", f"RSI recovered to {last_r:.1f} (> {EXIT_TH:.0f})",
+                     f"P&L since entry: {chg:+.2f}%"]))
+                del state["positions"][pair]
+            elif exit_time:
+                signals.append(("\U0001F5FF TRADE SIGNAL \u2014 EXIT (timeout)",
+                    [f"{pair} @ {price:,.2f}", f"Held > {MAX_HOLD_H}h, RSI now {last_r:.1f}",
+                     f"P&L since entry: {chg:+.2f}%"]))
+                del state["positions"][pair]
 
-        # --- EXIT trigger: timeout (position older than MAX_HOLD_H) ---
-        elif pos and hours_since(pos.get("entry_ts", "")) > MAX_HOLD_H:
-            chg = (price / pos["entry_price"] - 1) * 100 if pos.get("entry_price") else 0
-            msg = ("\U0001F5BFE TRADE SIGNAL \u2014 EXIT (timeout)\n"
-                   f"{pair} @ {price:,.2f}\n"
-                   f"Held > {MAX_HOLD_H}h, RSI now {last_r:.1f}\n"
-                   f"P&L since entry: {chg:+.2f}%")
-            del state["positions"][pair]
-
-        if msg:
-            ok = send_notify(msg, user, phone, key, dry_run)
-            print(f"[{'ok' if ok else 'FAIL'}] {pair} signal sent")
-            fired += 1
-            fired_this_run.add(pair)
-        # --- LUK-style strategy scan (daily OHLC, Lead-list pullback-reclaim) ---
-        # XAU proxy has no Yahoo OHLC → skip; crypto pairs get the full Luk scan.
+        # --- Strategy B: Martin Luk pullback-reclaim (daily OHLC) ---
         luk = None
         if source != "binance":
             try:
@@ -373,20 +441,35 @@ def main():
             except Exception as e:
                 print(f"[warn] {pair}: Luk scan failed ({e})")
 
-        if luk and luk["signal"] and not msg:
-            last_luk = state["last_alert"].get("luk:" + pair)
-            cooldown_ok2 = hours_since(last_luk) > 48 if last_luk else True
-            if cooldown_ok2 and pair not in fired_this_run:
-                msg = ("\U0001F5BFE TRADE SIGNAL \u2014 LUK PULLBACK BUY\n"
-                       f"{pair} @ {price:,.2f}\n"
-                       "Lead list OK (9>21>50) + reclaim of rising 9 EMA\n"
-                       f"Suggested stop: {luk['stop']:,.2f} ({luk['risk_pct']:.1f}% risk)\n"
-                       "Trail below the 9 EMA like Martin Luk")
-                state["last_alert"]["luk:" + pair] = now.isoformat()
+        if luk and luk["signal"] and pair not in fired_this_run:
+            lf = add_signal("\U0001F5FF TRADE SIGNAL \u2014 LUK PULLBACK BUY",
+                [f"{pair} @ {price:,.2f}", "Lead list OK (9>21>50) + reclaim of rising 9 EMA",
+                 f"Suggested stop: {luk['stop']:,.2f} ({luk['risk_pct']:.1f}% risk)",
+                 "Trail below the 9 EMA like Martin Luk"],
+                "luk:" + pair, 48)
+            if lf: state["last_alert"]["luk:" + pair] = now.isoformat()
 
-        if luk and not msg:
-            status = "LEAD" if luk["lead"] else "not-lead"
-            print(f"[luk ] {pair}: {status} dist9={luk['dist9']:+.2f}% signal={'Y' if luk['signal'] else 'n'}")
+        # --- Strategy D: Koenz Elliott-Wave breakout (daily OHLC via fetch_daily_ohlc) ---
+        koz = None
+        try:
+            dd_k = fetch_daily_ohlc(pair, source)
+            koz  = koenz_scan(dd_k)
+        except Exception as e:
+            print(f"[warn] {pair}: Koenz scan failed ({e})")
+
+        confluence = bool(koz and koz["side"] == "long" and luk and luk.get("lead"))
+        if koz and pair not in fired_this_run:
+            side  = koz["side"]; emoji = "\U0001F7E2" if side == "long" else "\U0001F534"
+            hdr   = ("\U0001F525 TRADE SIGNAL \u2014 KOENZ CONFLUENCE (Luk-lead + EW breakout)"
+                     if confluence and side == "long"
+                     else "\U0001F680 TRADE SIGNAL \u2014 KOENZ BREAKOUT")
+            lines = [f"{emoji} {pair} \u2014 {'LONG' if side=='long' else 'SHORT'} breakout",
+                     f"@ {koz['price']:,.2f}",
+                     f"Trigger: {koz['trigger']}" + ("  |  bias=up (range/uptrend)" if side=="long" else "  |  bias=down (wave-3-down)"),
+                     f"Suggested stop: {koz['stop']:,.2f} ({koz['risk_pct']:.1f}% risk)"]
+            if side == "long": lines.append("Wave-count validity OK (not a deep wave-4 trap)")
+            kf = add_signal(hdr, lines, "koenz:" + pair, KOENZ_COOLDOWN_H)
+            state["last_alert"]["koenz:" + pair] = now.isoformat()
 
         # --- Strategy C: EW + Fib confluence on liquidity sweeps (daily bars) ---
         ewc_res = None
@@ -396,30 +479,29 @@ def main():
         except Exception as e:
             print(f"[warn] {pair}: EW/Fib scan failed ({e})")
 
-        if ewc_res and not msg:
-            last_e = state["last_alert"].get("ewc:" + pair)
-            cool_e = hours_since(last_e) > EWC_COOLDOWN_H if last_e else True
-            if cool_e and pair not in fired_this_run:
-                side = ewc_res["side"]
-                emoji = "\U0001F7E2" if side == "long" else "\U0001F534"
-                label = "LONG (sweep + fib confluence)" if side == "long" else "SHORT (impulse fade)"
-                msg = ("\U0001F30A TRADE SIGNAL \u2014 EW+FIB\n"
-                       f"{emoji} {pair} \u2014 {label}\n"
-                       f"@ {ewc_res['price']:,.2f}\n"
-                       + (f"retrace {ewc_res['retrace']*100:.0f}% of impulse, {ewc_res['zones']} fib zones\n" if side == "long" else "")
-                       + f"Suggested stop: {ewc_res['stop']:,.2f} ({ewc_res['risk_pct']:.1f}% risk)")
-                state["last_alert"]["ewc:" + pair] = now.isoformat()
+        if ewc_res and pair not in fired_this_run:
+            side = ewc_res["side"]
+            emoji = "\U0001F7E2" if side == "long" else "\U0001F534"
+            label = "LONG (sweep + fib confluence)" if side == "long" else "SHORT (impulse fade)"
+            lines = [f"{emoji} {pair} \u2014 {label}", f"@ {ewc_res['price']:,.2f}"]
+            if side == "long":
+                lines.append(f"retrace {ewc_res['retrace']*100:.0f}% of impulse, {ewc_res['zones']} fib zones")
+            lines.append(f"Suggested stop: {ewc_res['stop']:,.2f} ({ewc_res['risk_pct']:.1f}% risk)")
+            add_signal("\U0001F30A TRADE SIGNAL \u2014 EW+FIB", lines, "ewc:" + pair, EWC_COOLDOWN_H)
 
-        if msg:
+        # ── emit every collected signal as its own Telegram message (Option 2) ──
+        for header, lines in signals:
+            msg = header + "\n" + "\n".join(lines)
             ok = send_notify(msg, user, phone, key, dry_run)
-            print(f"[{'ok' if ok else 'FAIL'}] {pair} signal sent")
+            tag = header.split("\u2014")[-1].strip() if "\u2014" in header else header
+            print(f"[{'ok' if ok else 'FAIL'}] {pair}: {tag}")
             fired += 1
-            fired_this_run.add(pair)
-        elif not luk or not luk["lead"]:
-            pass  # status already printed above
 
-        if not msg:
-            print(f"[scan] {pair}: price={price:,.2f} RSI={last_r:.1f} aboveEMA200={'Y' if above else 'N'} pos={'open' if pos else '-'}")
+        # status line when nothing fired
+        if not signals:
+            kstat = ("koenz=" + koz["side"]) if koz else "koenz=-"
+            lstat = "luk=LEAD" if luk and luk.get("lead") else "luk=-"
+            print(f"[scan] {pair}: price={price:,.2f} RSI={last_r:.1f} aboveEMA200={'Y' if above else 'N'} pos={'open' if pos else '-'} | {lstat} {kstat}")
 
     STATE_FILE.write_text(json.dumps(state))
     print(f"\nScanned {len(PAIRS)} pairs. Signals fired: {fired}. Open positions tracked: {len(state['positions'])}")
