@@ -102,8 +102,10 @@ def ema(series, n):
 
 
 # ---------------- data ----------------
-def fetch_close(pair):
-    df = yf.download(pair, period="30d", interval="1h", progress=False)
+def fetch_close(pair, tf="1d"):
+    """Daily/weekly/hourly close series. tf in {"1d","1wk","1h"}. Default daily."""
+    period = {"1d": "3y", "1wk": "max", "1h": "30d"}[tf]
+    df = yf.download(pair, period=period, interval=tf, progress=False)
     if df is None or len(df) == 0:
         raise RuntimeError(f"no data for {pair}")
     close = df[("Close", pair)] if isinstance(df.columns, pd.MultiIndex) else df["Close"]
@@ -554,12 +556,36 @@ def main():
             print(f"[warn] {pair}: data fetch failed ({e})")
             continue
 
-        r = rsi(close)
-        e200 = ema(close, EMA_TREND)
-        last_r  = float(r.iloc[-1])
-        prev_r  = float(r.iloc[-2]) if len(r) > 1 else float("nan")
-        price   = float(close.iloc[-1])
-        above   = bool(price > float(e200.iloc[-1]))
+        # --- Strategy A timeframe scan: daily -> weekly (first TF whose RSI just crossed under ENTRY_TH wins) ---
+        rsi_tf = None; last_r = prev_r = float("nan"); above = False
+        rsi_hits = []   # collect every TF that has a fresh cross-under, for the board + signal
+        for _tf in ("1d", "1wk"):
+            try:
+                _c = fetch_close(pair, _tf) if source != "binance" else fetch_xau_proxy()
+            except Exception as e:
+                print(f"[warn] {pair}: Strategy A {_tf} fetch failed ({e})")
+                continue
+            if _c is None or len(_c) < 30:
+                continue
+            _r = rsi(_c)
+            _last = float(_r.iloc[-1])
+            _prev = float(_r.iloc[-2]) if len(_r) > 1 else float("nan")
+            _above = bool(float(_c.iloc[-1]) > float(ema(_c, EMA_TREND).iloc[-1]))
+            rsi_hits.append({"tf": _tf, "last_r": _last, "prev_r": _prev, "above": _above})
+
+        # primary TF for board/exits = daily if present else weekly (first available)
+        _primary = rsi_hits[0] if rsi_hits else None
+        if _primary:
+            last_r  = _primary["last_r"]
+            prev_r  = _primary["prev_r"]
+            above   = _primary["above"]
+            rsi_tf  = _primary["tf"].upper()
+
+        # current spot price (from the daily series, or XAU proxy) for entries/exits
+        try:
+            price = float(close.iloc[-1])
+        except Exception:
+            price = float(_c.iloc[-1]) if (_c is not None and len(_c)) else 0.0
 
         # --- Derivatives sentiment overlay (OKX perp funding + OI; crypto pairs only) ---
         deriv = None
@@ -575,15 +601,15 @@ def main():
         # --- STATUS BOARD: every strategy's state this scan, shown on each message ---
         board = []   # list of "emoji  NAME — status_text" rows
 
-        # RSI dip-buy (A): zone + trend filter state
-        if last_r < ENTRY_TH:
-            _trend = "above EMA200 \u2705" if above else "below EMA200 \u26a0\ufe0f"
-            board.append(f"\U0001F7e9 RSI {last_r:.0f} in DIP zone (<{ENTRY_TH:.0f}), {_trend}")
-        elif last_r > EXIT_TH:
-            board.append(f"\U0001F534 RSI {last_r:.0f} overbought (>{EXIT_TH:.0f}) \u2014 exit zone")
-        else:
-            _trend = "above EMA200 \u2705" if above else "below EMA200 \u26a0\ufe0f"
-            board.append(f"\u26aa RSI {last_r:.0f} neutral ({ENTRY_TH:.0f}\u2013{EXIT_TH:.0f}), {_trend}")
+        # RSI dip-buy (A): daily + weekly zone/trend state, one line per TF
+        def _rsi_state(r_val, abv):
+            if r_val != r_val:   return "\u26aa RSI n/a"          # nan guard
+            trend = "above EMA200 \u2705" if abv else "below EMA200 \u26a0\ufe0f"
+            if r_val < ENTRY_TH:  return f"\U0001F7e9 RSI {r_val:.0f} DIP (<{ENTRY_TH:.0f}), {trend}"
+            if r_val > EXIT_TH:   return f"\U0001F534 RSI {r_val:.0f} overbought (>{EXIT_TH:.0f}) \u2014 exit zone"
+            return f"\u26aa RSI {r_val:.0f} neutral ({ENTRY_TH:.0f}\u2013{EXIT_TH:.0f}), {trend}"
+        for _h in rsi_hits:   # daily then weekly (in scan order)
+            board.append(f"{_h['tf'].upper():>4} {_rsi_state(_h['last_r'], _h['above'])}")
 
         pos = state["positions"].get(pair)          # {"entry_ts","entry_price"}
         last_alert = state["last_alert"].get(pair)  # iso ts of last BUY alert
@@ -608,15 +634,17 @@ def main():
                 return True
             return False
 
-        # --- Strategy A: RSI dip-buy (cross-under ENTRY_TH while above EMA200) ---
-        crossed_under = (prev_r >= ENTRY_TH) and (last_r < ENTRY_TH)
-        if crossed_under and above and pair not in fired_this_run:
-            # stop = recent swing low (last 10 bars); TP via risk-reward
+        # --- Strategy A: RSI dip-buy (cross-under ENTRY_TH while above EMA200), daily -> weekly ---
+        a_hits = [h for h in rsi_hits if h["prev_r"] >= ENTRY_TH and h["last_r"] < ENTRY_TH and h["above"]]
+        if a_hits and pair not in fired_this_run:
+            # stop = recent swing low (last 10 daily bars); TP via risk-reward
             _sl = float(np.min([float(x) for x in close.iloc[-10:]])) if len(close) >= 10 else price*0.97
             _tp = _tp_from_stop(price, _sl, "long")
+            tfs = "/".join(h["tf"].upper() for h in a_hits)
+            best_r = min(a_hits, key=lambda h: h["last_r"])   # lowest RSI across firing TFs
             add_signal("\U0001F5FF TRADE SIGNAL \u2014 RSI DIP-BUY",
-                [f"{pair} \u2014 LONG (dip-buy in uptrend)",
-                 f"RSI(14): {last_r:.1f} (dip zone < {ENTRY_TH:.0f}), above EMA200 OK",
+                [f"{pair} [{tfs}] \u2014 LONG (dip-buy in uptrend)",
+                 f"RSI(14): {best_r['last_r']:.1f} on {best_r['tf'].upper()} (dip zone < {ENTRY_TH:.0f}), above EMA200 OK",
                  f"\U0001F4B2 Entry: {_fmt_px(price)}",
                  f"\U0001F6D1 Stop-loss: {_fmt_px(_sl)} ({(price-_sl)/price*100:.1f}%)",
                  f"\U0001F3AF Take-profit: {_fmt_px(_tp)} (+{(_tp-price)/price*100:.1f}% / {RR_LONG:.0f}R)",
