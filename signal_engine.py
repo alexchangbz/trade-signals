@@ -849,7 +849,10 @@ def main():
             board.append(f"{_e} Fear & Greed {fg['value']} \u2014 {fg['label']}")
 
         # ── emit every collected signal as its own Telegram message (Option 2) ──
-        for header, lines in signals:
+        # Space successive sends a few seconds apart so a multi-signal scan doesn't fire them
+        # sub-second back-to-back and trip CallMeBot's rapid-fire throttle (the relay accepts a
+        # lone message fine, but consecutive instant calls get 403/500). First send is immediate.
+        for _si, (header, lines) in enumerate(signals):
             if deriv_line and "Sentiment:" not in "\n".join(lines):
                 lines = list(lines) + [f"\U0001F4CA Sentiment: {deriv_line}"]
             if fg_line and "Fear & Greed:" not in "\n".join(lines):
@@ -859,6 +862,8 @@ def main():
                 lines = list(lines) + ["", "\U0001F4CB Status Board \u2014 all strategies:"]
                 for row in board:
                     lines.append("  " + row)
+            if _si:                      # not the first signal this scan -> let the relay breathe
+                time.sleep(5)
             msg = header + "\n" + "\n".join(lines)
             ok = send_notify(msg, user, dry_run)
             tag = header.split("\u2014")[-1].strip() if "\u2014" in header else header
