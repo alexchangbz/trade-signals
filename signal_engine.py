@@ -572,6 +572,19 @@ def main():
         if not dry_run:               # one-line sentiment diagnostic per pair (live runs only)
             print(f"[sentiment] {pair}: {_deriv_line(deriv) if deriv else 'n/a'}")
 
+        # --- STATUS BOARD: every strategy's state this scan, shown on each message ---
+        board = []   # list of "emoji  NAME — status_text" rows
+
+        # RSI dip-buy (A): zone + trend filter state
+        if last_r < ENTRY_TH:
+            _trend = "above EMA200 \u2705" if above else "below EMA200 \u26a0\ufe0f"
+            board.append(f"\U0001F7e9 RSI {last_r:.0f} in DIP zone (<{ENTRY_TH:.0f}), {_trend}")
+        elif last_r > EXIT_TH:
+            board.append(f"\U0001F534 RSI {last_r:.0f} overbought (>{EXIT_TH:.0f}) \u2014 exit zone")
+        else:
+            _trend = "above EMA200 \u2705" if above else "below EMA200 \u26a0\ufe0f"
+            board.append(f"\u26aa RSI {last_r:.0f} neutral ({ENTRY_TH:.0f}\u2013{EXIT_TH:.0f}), {_trend}")
+
         pos = state["positions"].get(pair)          # {"entry_ts","entry_price"}
         last_alert = state["last_alert"].get(pair)  # iso ts of last BUY alert
 
@@ -705,12 +718,47 @@ def main():
                 lines.append(f"retrace {ewc_res['retrace']*100:.0f}% of impulse, {ewc_res['zones']} fib zones")
             add_signal("\U0001F30A TRADE SIGNAL \u2014 EW+FIB", lines, "ewc:" + pair, EWC_COOLDOWN_H)
 
+        # Luk pullback-reclaim (B): fired or idle?
+        if luk:
+            board.append(f"\U0001F537 Luk [{luk_tf}] {'\u2705 lead-list reclaim' if luk.get('lead') else 'reclaim'} \u2014 signal live")
+        else:
+            board.append("\u26aa Luk idle (no 9-EMA reclaim this scan)")
+
+        # Koenz EW breakout (D): fired or idle? (+ confluence note)
+        if koz:
+            _side = "LONG \u2705" if koz["side"] == "long" else "SHORT \U0001F534"
+            board.append(f"\U0001F525 Koenz [{koz_tf}] {_side} breakout \u2014 {koz['trigger'][:40]}")
+        else:
+            board.append("\u26aa Koenz idle (no confirmed breakout)")
+
+        # EW+Fib confluence (C): fired or idle?
+        if ewc_res:
+            _side = "LONG \u2705" if ewc_res["side"] == "long" else "SHORT \U0001F534"
+            board.append(f"\U0001F30A EW+Fib [{ewc_tf}] {_side} sweep-confluence ({ewc_res['zones']} fib zones)")
+        else:
+            board.append("\u26aa EW+Fib idle (no liquidity-sweep confluence)")
+
+        # Fear & Greed (global, same on every pair) — emoji keyed off the label
+        if fg_line:
+            _lab = fg["label"].lower()
+            if "extreme fear" in _lab:   _e = "\U0001F630"     # 😰
+            elif "fear"      in _lab:   _e = "\U0001F626"     # 😨
+            elif "greed"     in _lab:   _e = "\U0001F600"  # 😀 greed
+            elif "neutral"   in _lab:   _e = "\U0001F610"     # 😐 neutral
+            else:                       _e = "\u2753"          # ❓ fallback
+            board.append(f"{_e} Fear & Greed {fg['value']} \u2014 {fg['label']}")
+
         # ── emit every collected signal as its own Telegram message (Option 2) ──
         for header, lines in signals:
             if deriv_line and "Sentiment:" not in "\n".join(lines):
                 lines = list(lines) + [f"\U0001F4CA Sentiment: {deriv_line}"]
             if fg_line and "Fear & Greed:" not in "\n".join(lines):
                 lines = list(lines) + [f"\U0001F630 Fear & Greed: {fg_line}"]
+            # --- Status board: all strategies' state this scan (skip on EXIT msgs, which already carry F&G/sentiment context) ---
+            if "Status Board:" not in "\n".join(lines):
+                lines = list(lines) + ["", "\U0001F4CB Status Board \u2014 all strategies:"]
+                for row in board:
+                    lines.append("  " + row)
             msg = header + "\n" + "\n".join(lines)
             ok = send_notify(msg, user, phone, key, dry_run)
             tag = header.split("\u2014")[-1].strip() if "\u2014" in header else header
