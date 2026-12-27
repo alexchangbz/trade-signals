@@ -9,7 +9,7 @@ Usage:
   python signal_engine.py            # scan pairs + send Telegram alerts for new signals
   python signal_engine.py --dry-run  # print messages instead of sending (Telegram)
 """
-import sys, time, json, http.client, urllib.parse, urllib.request, urllib.error
+import os, sys, time, json, http.client, urllib.parse, urllib.request, urllib.error
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -466,6 +466,11 @@ def send_notify(msg, user, dry_run):
                          headers={"User-Agent": "Mozilla/5.0", "Connection": "close"})
             resp = conn.getresponse()
             body = resp.read(200).decode("utf-8", "replace")
+            if os.environ.get("CMB_DIAG"):   # TEMP: reveal what the runner sees on 5xx
+                hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                print(f"[diag] status={resp.status} reason={getattr(resp,'reason','')!r}")
+                for h in ("location","server","via","x-cache","cf-ray","content-length","transfer-encoding"):
+                    if h in hdrs: print(f"[diag]   {h}: {hdrs[h][:70]}")
             return resp.status, body
         finally:
             try:
