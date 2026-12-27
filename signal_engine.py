@@ -54,6 +54,11 @@ KOENZ_MAX_HOLD     = 12      # bars before timeout exit (backtest-validated)
 KOENZ_SWING_LB     = 30      # lookback for swing-high/low "key levels"
 KOENZ_RANGE_LB     = 60      # lookback for range-top/bottom target
 
+# --- Take-profit derivation (risk-reward from stop distance) ---
+RR_LONG   = 2.0    # long TP = entry + RR * (entry - stop)   -> 2R reward target
+RR_SHORT  = 1.5    # short TP = entry - RR * (stop - entry)  -> tighter on shorts
+TP_DEC    = None   # auto-decimal-place by price magnitude
+
 STATE_FILE = Path(__file__).parent / "state.json"
 CONFIG_FILE = Path(__file__).parent / "config.json"
 
@@ -288,6 +293,26 @@ def koenz_scan(d):
     return None
 
 
+def _tp_from_stop(entry, stop, side):
+    """Derive take-profit from the stop distance using a fixed risk-reward ratio.
+    Long:  TP = entry + RR_LONG * (entry - stop)
+    Short: TP = entry - RR_SHORT * (stop - entry)"""
+    if side == "short":
+        return stop - RR_SHORT * (stop - entry) if False else entry - RR_SHORT * (stop - entry)
+    # long
+    return entry + RR_LONG * (entry - stop)
+
+
+def _fmt_px(x):
+    """Format a price with sensible decimals for crypto + gold (strips trailing zeros)."""
+    x = float(x)
+    if x >= 1000: return f"{x:,.2f}"
+    if x >= 1:    dec = 4
+    else:         dec = 5
+    s = f"{x:.{dec}f}".rstrip("0").rstrip(".")
+    return s
+
+
 # ---------------- whatsapp ----------------
 def resolve_credentials(cfg):
     """Delivery credentials. Precedence: config.json explicit values -> env vars.
@@ -407,10 +432,15 @@ def main():
         # --- Strategy A: RSI dip-buy (cross-under ENTRY_TH while above EMA200) ---
         crossed_under = (prev_r >= ENTRY_TH) and (last_r < ENTRY_TH)
         if crossed_under and above and pair not in fired_this_run:
+            # stop = recent swing low (last 10 bars); TP via risk-reward
+            _sl = float(np.min([float(x) for x in close.iloc[-10:]])) if len(close) >= 10 else price*0.97
+            _tp = _tp_from_stop(price, _sl, "long")
             add_signal("\U0001F5FF TRADE SIGNAL \u2014 RSI DIP-BUY",
-                [f"{pair} @ {price:,.2f}",
-                 f"RSI(14): {last_r:.1f} (dip-buy zone < {ENTRY_TH:.0f})",
-                 "Trend: above EMA200 OK",
+                [f"{pair} \u2014 LONG (dip-buy in uptrend)",
+                 f"RSI(14): {last_r:.1f} (dip zone < {ENTRY_TH:.0f}), above EMA200 OK",
+                 f"\U0001F4B2 Entry: {_fmt_px(price)}",
+                 f"\U0001F6D1 Stop-loss: {_fmt_px(_sl)} ({(price-_sl)/price*100:.1f}%)",
+                 f"\U0001F3AF Take-profit: {_fmt_px(_tp)} (+{(_tp-price)/price*100:.1f}% / {RR_LONG:.0f}R)",
                  f"Exit guidance: RSI > {EXIT_TH:.0f} or hold {MAX_HOLD_H}h"],
                 pair, COOLDOWN_H)
             state["last_alert"][pair] = now.isoformat()
@@ -442,9 +472,13 @@ def main():
                 print(f"[warn] {pair}: Luk scan failed ({e})")
 
         if luk and luk["signal"] and pair not in fired_this_run:
+            _sl = luk["stop"]; _tp = _tp_from_stop(price, _sl, "long")
             lf = add_signal("\U0001F5FF TRADE SIGNAL \u2014 LUK PULLBACK BUY",
-                [f"{pair} @ {price:,.2f}", "Lead list OK (9>21>50) + reclaim of rising 9 EMA",
-                 f"Suggested stop: {luk['stop']:,.2f} ({luk['risk_pct']:.1f}% risk)",
+                [f"{pair} \u2014 LONG (lead-list pullback reclaim)",
+                 "Lead list OK (9>21>50) + reclaim of rising 9 EMA",
+                 f"\U0001F4B2 Entry: {_fmt_px(price)}",
+                 f"\U0001F6D1 Stop-loss: {_fmt_px(_sl)} ({luk['risk_pct']:.1f}% risk)",
+                 f"\U0001F3AF Take-profit: {_fmt_px(_tp)} (+{(_tp-price)/price*100:.1f}% / {RR_LONG:.0f}R)",
                  "Trail below the 9 EMA like Martin Luk"],
                 "luk:" + pair, 48)
             if lf: state["last_alert"]["luk:" + pair] = now.isoformat()
@@ -463,10 +497,13 @@ def main():
             hdr   = ("\U0001F525 TRADE SIGNAL \u2014 KOENZ CONFLUENCE (Luk-lead + EW breakout)"
                      if confluence and side == "long"
                      else "\U0001F680 TRADE SIGNAL \u2014 KOENZ BREAKOUT")
+            _ep = koz["price"]; _sl = koz["stop"]
+            _tp = _tp_from_stop(_ep, _sl, side)
             lines = [f"{emoji} {pair} \u2014 {'LONG' if side=='long' else 'SHORT'} breakout",
-                     f"@ {koz['price']:,.2f}",
                      f"Trigger: {koz['trigger']}" + ("  |  bias=up (range/uptrend)" if side=="long" else "  |  bias=down (wave-3-down)"),
-                     f"Suggested stop: {koz['stop']:,.2f} ({koz['risk_pct']:.1f}% risk)"]
+                     f"\U0001F4B2 Entry: {_fmt_px(_ep)}",
+                     f"\U0001F6D1 Stop-loss: {_fmt_px(_sl)} ({koz['risk_pct']:.1f}% risk)",
+                     f"\U0001F3AF Take-profit: {_fmt_px(_tp)} ({'+' if side=='long' else '-'}{abs(_tp-_ep)/_ep*100:.1f}% / {RR_LONG if side=='long' else RR_SHORT:.1f}R)"]
             if side == "long": lines.append("Wave-count validity OK (not a deep wave-4 trap)")
             kf = add_signal(hdr, lines, "koenz:" + pair, KOENZ_COOLDOWN_H)
             state["last_alert"]["koenz:" + pair] = now.isoformat()
@@ -483,10 +520,13 @@ def main():
             side = ewc_res["side"]
             emoji = "\U0001F7E2" if side == "long" else "\U0001F534"
             label = "LONG (sweep + fib confluence)" if side == "long" else "SHORT (impulse fade)"
-            lines = [f"{emoji} {pair} \u2014 {label}", f"@ {ewc_res['price']:,.2f}"]
+            _ep = ewc_res["price"]; _sl = ewc_res["stop"]
+            _tp = _tp_from_stop(_ep, _sl, side)
+            lines = [f"{emoji} {pair} \u2014 {label}", f"\U0001F4B2 Entry: {_fmt_px(_ep)}",
+                     f"\U0001F6D1 Stop-loss: {_fmt_px(_sl)} ({ewc_res['risk_pct']:.1f}% risk)",
+                     f"\U0001F3AF Take-profit: {_fmt_px(_tp)} ({'+' if side=='long' else '-'}{abs(_tp-_ep)/_ep*100:.1f}% / {RR_LONG if side=='long' else RR_SHORT:.1f}R)"]
             if side == "long":
                 lines.append(f"retrace {ewc_res['retrace']*100:.0f}% of impulse, {ewc_res['zones']} fib zones")
-            lines.append(f"Suggested stop: {ewc_res['stop']:,.2f} ({ewc_res['risk_pct']:.1f}% risk)")
             add_signal("\U0001F30A TRADE SIGNAL \u2014 EW+FIB", lines, "ewc:" + pair, EWC_COOLDOWN_H)
 
         # ── emit every collected signal as its own Telegram message (Option 2) ──

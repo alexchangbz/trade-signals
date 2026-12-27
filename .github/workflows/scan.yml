@@ -1,8 +1,8 @@
-name: Daily Trade Signal Scan
+name: Trade Signal Scan (every 15m)
 
 on:
   schedule:
-    - cron: "0 13 * * *"      # 21:00 Malaysia (MYT = UTC+8), daily after market close
+    - cron: "*/15 * * * *"    # every 15 minutes; alert only when a fresh buy/sell signal fires
   workflow_dispatch:           # lets you trigger a run manually from the Actions tab
 
 permissions:
@@ -11,7 +11,10 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 13
+    concurrency:
+      group: scan-15m
+      cancel-in-progress: true   # skip a run if the previous is still going (avoid overlap)
     steps:
       - uses: actions/checkout@v4
 
