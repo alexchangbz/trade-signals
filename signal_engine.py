@@ -26,7 +26,7 @@ except Exception:            # fallback: look next to this file (repo root)
 # ---------------- config ----------------
 # Yahoo Finance tickers + special sources. XAU/USDT isn't on Yahoo; we use
 # PAXG (tokenized gold, tracks spot oz price) from Binance's public API as the
-# XAU proxy — same 1h candles, free, no key.
+# XAU proxy — PAXG/USDT via Binance public API (free, no key); daily/weekly derived in _xau_close.
 PAIRS = ["BTC-USD", "AVAX-USD", "ETH-USD", "LINK-USD"]
 XAU_PROXY = {"symbol": "PAXGUSDT", "label": "XAU/USD (via PAXG)"}
 ENTRY_TH   = 40.0    # RSI(14) entry threshold (dip-buy zone)
@@ -61,12 +61,11 @@ MTF_TIMEFRAMES = [("15m", "15min"), ("1h", "60min"), ("4h", "240min")]  # label 
 # Swing-trader targets: hold positions for days, so reward is generous and scaled
 # by timeframe. Intraday stops are tight, so we also floor TP at a minimum % of price
 # to guarantee a meaningful multi-day target regardless of how small the stop is.
-RR_LONG   = 2.0    # base long RR (RSI dip-buy on hourly chart)
+RR_LONG   = 2.0    # base long RR (RSI dip-buy, daily/weekly chart)
 RR_SHORT  = 1.5    # base short RR
 TF_RR     = {"15m": 3.0, "1h": 4.0, "4h": 6.0}   # multi-TF strategies: bigger targets up the TFs
 MIN_TP_PCT = {"15m": 0.04, "1h": 0.06, "4h": 0.10}  # TF-scaled floor: scalp ~4%, swing ~10%
-DEF_MIN_TP = 0.06   # default floor when no timeframe (RSI hourly dip-buy)
-TP_DEC    = None
+DEF_MIN_TP = 0.06   # default TP floor when no timeframe is given
 
 STATE_FILE = Path(__file__).parent / "state.json"
 CONFIG_FILE = Path(__file__).parent / "config.json"
@@ -102,58 +101,31 @@ def ema(series, n):
 
 
 # ---------------- data ----------------
+def _xau_close(tf):
+    """Gold (PAXG/USDT) close series. Binance serves daily klines; weekly is resampled from them."""
+    import urllib.request as ur
+    if tf == "1wk":                       # no native weekly endpoint -> resample daily
+        d = _xau_close("1d")
+        return d.resample("W").last().dropna()
+    url = ("https://data-api.binance.vision/api/v3/klines"
+           f"?symbol={XAU_PROXY['symbol']}&interval=1d&limit=500")
+    req = ur.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with ur.urlopen(req, timeout=30) as r:
+        data = json.loads(r.read())
+    idx = pd.to_datetime([int(b[0]) for b in data], unit="ms", utc=True)
+    return pd.Series([float(b[4]) for b in data], index=idx).dropna()
+
+
 def fetch_close(pair, tf="1d"):
     """Daily/weekly/hourly close series. tf in {"1d","1wk","1h"}. Default daily."""
+    if pair == "XAU-USD":                 # gold has no Yahoo daily/weekly -> use PAXG proxy
+        return _xau_close(tf)
     period = {"1d": "3y", "1wk": "max", "1h": "30d"}[tf]
     df = yf.download(pair, period=period, interval=tf, progress=False)
     if df is None or len(df) == 0:
         raise RuntimeError(f"no data for {pair}")
     close = df[("Close", pair)] if isinstance(df.columns, pd.MultiIndex) else df["Close"]
     return close.dropna()
-
-
-def fetch_xau_proxy():
-    """Hourly gold candles from Binance public API (PAXG/USDT ~ spot gold)."""
-    import urllib.request as ur
-    url = ("https://data-api.binance.vision/api/v3/klines"
-           f"?symbol={XAU_PROXY['symbol']}&interval=1h&limit=720")
-    req = ur.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with ur.urlopen(req, timeout=30) as r:
-        data = json.loads(r.read())
-    idx = pd.to_datetime([int(b[0]) for b in data], unit="ms", utc=True)
-    close = pd.Series([float(b[4]) for b in data], index=idx, name="close")
-    return close
-
-
-def fetch_ohlc(pair):
-    """Daily OHLC bars from Yahoo (needed for Luk-style stop/low logic)."""
-    df = yf.download(pair, period="120d", interval="1d", progress=False)
-    if isinstance(df.columns, pd.MultiIndex):
-        out = pd.DataFrame({c: df[(c, pair)] for c in ["Open","High","Low","Close"]})
-    else:
-        cols = [c for c in ["Open","High","Low","Close"] if c in df.columns]
-        out = df[cols]
-    return out.dropna()
-
-
-def fetch_daily_ohlc(pair, source):
-    """Daily OHLC bars for Strategy C (EW/Fib). Crypto via Yahoo; XAU via Binance PAXG."""
-    if source == "binance":
-        import urllib.request as ur
-        url = ("https://data-api.binance.vision/api/v3/klines"
-               f"?symbol={XAU_PROXY['symbol']}&interval=1d&limit=730")
-        req = ur.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with ur.urlopen(req, timeout=30) as r:
-            data = json.loads(r.read())
-        idx = pd.to_datetime([int(b[0]) for b in data], unit="ms", utc=True)
-        return pd.DataFrame({"open": [float(b[1]) for b in data], "high": [float(b[2]) for b in data],
-                             "low": [float(b[3]) for b in data], "close": [float(b[4]) for b in data]}, index=idx)
-    df = yf.download(pair, period="2y", interval="1d", progress=False)
-    if isinstance(df.columns, pd.MultiIndex):
-        return pd.DataFrame({"open": df[("Open", pair)].astype(float), "high": df[("High", pair)].astype(float),
-                             "low": df[("Low", pair)].astype(float), "close": df[("Close", pair)].astype(float)})
-    return pd.DataFrame({"open": df["Open"].astype(float), "high": df["High"].astype(float),
-                         "low": df["Low"].astype(float), "close": df["Close"].astype(float)}).dropna()
 
 
 def ewc_scan(dd):
@@ -553,10 +525,10 @@ def build_summary(state, cfg, user, phone, key, dry_run):
     for pair in PAIRS + ["XAU-USD"]:
         try:
             if pair == "XAU-USD":
-                dclose = fetch_xau_proxy()          # hourly proxy; use last 24 candles for 24h change
+                dclose = fetch_close(pair, "1d")    # PAXG daily klines (500 bars)
                 source = "binance"
             else:
-                dclose = fetch_close(pair, "1d")    # daily closes (today's bar is live)
+                dclose = fetch_close(pair, "1d")    # Yahoo daily closes (today's bar is live)
                 source = "yahoo"
         except Exception as e:
             lines.append(f"\u26aa {pair}: data unavailable ({type(e).__name__})")
@@ -564,10 +536,9 @@ def build_summary(state, cfg, user, phone, key, dry_run):
 
         try:
             price = float(dclose.iloc[-1])
-            # change vs prior bar: crypto daily = last-day move; XAU hourly proxy = last-24candle move
+            # change vs prior daily bar (all pairs are daily now, incl. XAU via PAXG)
             if len(dclose) >= 2:
-                ref_idx = -2 if source != "binance" else min(-2, -(25))   # gold: ~24 candles back
-                chg_24h = (price / float(dclose.iloc[ref_idx]) - 1) * 100
+                chg_24h = (price / float(dclose.iloc[-2]) - 1) * 100
             else:
                 chg_24h = None
         except Exception:
@@ -579,7 +550,7 @@ def build_summary(state, cfg, user, phone, key, dry_run):
         except Exception:
             drsi = float("nan")
         try:
-            wclose = fetch_close(pair, "1wk") if source != "binance" else None
+            wclose = fetch_close(pair, "1wk")   # XAU weekly resampled from PAXG daily inside
             wrsi = float(rsi(wclose).iloc[-1]) if (wclose is not None and len(wclose) >= 30) else float("nan")
         except Exception:
             wrsi = float("nan")
@@ -648,7 +619,7 @@ def main():
     targets = [(p, "yahoo", p) for p in PAIRS] + [("XAU-USD", "binance", XAU_PROXY["symbol"])]
     for pair, source, _sym in targets:
         try:
-            close = fetch_xau_proxy() if source == "binance" else fetch_close(pair)
+            close = fetch_close(pair, "1d")   # daily closes for price/exits (XAU via PAXG)
         except Exception as e:
             print(f"[warn] {pair}: data fetch failed ({e})")
             continue
@@ -658,7 +629,7 @@ def main():
         rsi_hits = []   # collect every TF that has a fresh cross-under, for the board + signal
         for _tf in ("1d", "1wk"):
             try:
-                _c = fetch_close(pair, _tf) if source != "binance" else fetch_xau_proxy()
+                _c = fetch_close(pair, _tf)   # XAU handled inside (PAXG daily/weekly resample)
             except Exception as e:
                 print(f"[warn] {pair}: Strategy A {_tf} fetch failed ({e})")
                 continue
