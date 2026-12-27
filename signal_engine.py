@@ -54,6 +54,9 @@ KOENZ_MAX_HOLD     = 12      # bars before timeout exit (backtest-validated)
 KOENZ_SWING_LB     = 30      # lookback for swing-high/low "key levels"
 KOENZ_RANGE_LB     = 60      # lookback for range-top/bottom target
 
+# --- Multi-timeframe config (Strategy B/C/D run on all three) ---
+MTF_TIMEFRAMES = [("15m", "15min"), ("1h", "60min"), ("4h", "240min")]  # label -> yf interval token
+
 # --- Take-profit derivation (risk-reward from stop distance) ---
 RR_LONG   = 2.0    # long TP = entry + RR * (entry - stop)   -> 2R reward target
 RR_SHORT  = 1.5    # short TP = entry - RR * (stop - entry)  -> tighter on shorts
@@ -214,7 +217,8 @@ def luk_scan(d):
     c = d["Close"] if "Close" in d else d["close"]
     e9, e21, e50 = ema(c, LUK_EMA_FAST), ema(c, LUK_EMA_MID), ema(c, LUK_EMA_SLOW)
     lo = d["Low"] if "Low" in d else d["low"]
-    adr = (d["High"].rolling(14).mean() - d["Low"].rolling(14).mean()) / c  # rough ADR proxy
+    hi = d["High"] if "High" in d else d["high"]
+    adr = (hi.rolling(14).mean() - lo.rolling(14).mean()) / c  # rough ADR proxy
     i = len(c) - 1
     px, prev = float(c.iloc[-1]), float(c.iloc[-2])
     e9i, e21i, e50i = float(e9.iloc[i]), float(e21.iloc[i]), float(e50.iloc[i])
@@ -311,6 +315,35 @@ def _fmt_px(x):
     else:         dec = 5
     s = f"{x:.{dec}f}".rstrip("0").rstrip(".")
     return s
+
+
+def fetch_ohlc_tf(pair, source, tf):
+    """OHLC bars at an intraday timeframe for Strategy B/C/D multi-timeframe scans.
+
+    tf in {"15m","1h","4h"}. Crypto via Yahoo (intraday-limited windows); XAU/PAXG via Binance.
+    Returns a DataFrame[open,high,low,close] or None if insufficient bars."""
+    import urllib.request as ur
+    # period per timeframe for yahoo intraday (max ~60d for 15m/1h; 4h needs longer)
+    period = {"15m": "60d", "1h": "730d", "4h": "730d"}[tf]
+    if source == "binance":
+        # PAXG/USDT native intraday klines: 15m, 1h, 4h all supported
+        lim = {"15m": 1000, "1h": 730, "4h": 300}[tf]
+        url = (f"https://data-api.binance.vision/api/v3/klines"
+               f"?symbol={XAU_PROXY['symbol']}&interval={tf}&limit={lim}")
+        req = ur.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with ur.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read())
+        idx = pd.to_datetime([int(b[0]) for b in data], unit="ms", utc=True)
+        return pd.DataFrame({"open":[float(b[1]) for b in data],"high":[float(b[2]) for b in data],
+                             "low":[float(b[3]) for b in data],"close":[float(b[4]) for b in data]}, index=idx)
+    # crypto via Yahoo intraday
+    df = yf.download(pair, period=period, interval=tf, progress=False)
+    if df is None or len(df) == 0: return None
+    def col(c):
+        return df[(c, pair)] if isinstance(df.columns, pd.MultiIndex) else df[c]
+    out = pd.DataFrame({"open":col("Open").astype(float),"high":col("High").astype(float),
+                        "low":col("Low").astype(float),"close":col("Close").astype(float)})
+    return out.dropna()
 
 
 # ---------------- whatsapp ----------------
@@ -461,21 +494,23 @@ def main():
                      f"P&L since entry: {chg:+.2f}%"]))
                 del state["positions"][pair]
 
-        # --- Strategy B: Martin Luk pullback-reclaim (daily OHLC) ---
-        luk = None
-        if source != "binance":
+        # --- Strategy B: Martin Luk pullback-reclaim (multi-TF: 15m/1h/4h) ---
+        luk = None; luk_tf = None
+        for tf, _tok in MTF_TIMEFRAMES:
             try:
-                ohlc = fetch_ohlc(pair)
-                if {"High", "Low"}.issubset(ohlc.columns) and len(ohlc) >= 60:
-                    luk = luk_scan(ohlc)
+                ohlc = fetch_ohlc_tf(pair, source, tf)
+                if ohlc is not None and len(ohlc) >= 60:
+                    res = luk_scan(ohlc)
+                    if res and res["signal"]:
+                        luk = res; luk_tf = tf; break   # first TF that fires wins
             except Exception as e:
-                print(f"[warn] {pair}: Luk scan failed ({e})")
+                print(f"[warn] {pair}: Luk scan ({tf}) failed ({e})")
 
-        if luk and luk["signal"] and pair not in fired_this_run:
+        if luk and pair not in fired_this_run:
             _sl = luk["stop"]; _tp = _tp_from_stop(price, _sl, "long")
             lf = add_signal("\U0001F5FF TRADE SIGNAL \u2014 LUK PULLBACK BUY",
-                [f"{pair} \u2014 LONG (lead-list pullback reclaim)",
-                 "Lead list OK (9>21>50) + reclaim of rising 9 EMA",
+                [f"{pair} [{luk_tf}] \u2014 LONG (lead-list pullback reclaim)",
+                 f"Lead list OK (9>21>50) + reclaim of rising 9 EMA on {luk_tf}",
                  f"\U0001F4B2 Entry: {_fmt_px(price)}",
                  f"\U0001F6D1 Stop-loss: {_fmt_px(_sl)} ({luk['risk_pct']:.1f}% risk)",
                  f"\U0001F3AF Take-profit: {_fmt_px(_tp)} (+{(_tp-price)/price*100:.1f}% / {RR_LONG:.0f}R)",
@@ -483,13 +518,17 @@ def main():
                 "luk:" + pair, 48)
             if lf: state["last_alert"]["luk:" + pair] = now.isoformat()
 
-        # --- Strategy D: Koenz Elliott-Wave breakout (daily OHLC via fetch_daily_ohlc) ---
-        koz = None
-        try:
-            dd_k = fetch_daily_ohlc(pair, source)
-            koz  = koenz_scan(dd_k)
-        except Exception as e:
-            print(f"[warn] {pair}: Koenz scan failed ({e})")
+        # --- Strategy D: Koenz Elliott-Wave breakout (multi-TF: 15m/1h/4h) ---
+        koz = None; koz_tf = None
+        for tf, _tok in MTF_TIMEFRAMES:
+            try:
+                dd_k = fetch_ohlc_tf(pair, source, tf)
+                if dd_k is not None and len(dd_k) >= KOENZ_RANGE_LB + 5:
+                    res = koenz_scan(dd_k)
+                    if res:
+                        koz = res; koz_tf = tf; break   # first TF that fires wins
+            except Exception as e:
+                print(f"[warn] {pair}: Koenz scan ({tf}) failed ({e})")
 
         confluence = bool(koz and koz["side"] == "long" and luk and luk.get("lead"))
         if koz and pair not in fired_this_run:
@@ -499,7 +538,7 @@ def main():
                      else "\U0001F680 TRADE SIGNAL \u2014 KOENZ BREAKOUT")
             _ep = koz["price"]; _sl = koz["stop"]
             _tp = _tp_from_stop(_ep, _sl, side)
-            lines = [f"{emoji} {pair} \u2014 {'LONG' if side=='long' else 'SHORT'} breakout",
+            lines = [f"{emoji} {pair} [{koz_tf}] \u2014 {'LONG' if side=='long' else 'SHORT'} breakout",
                      f"Trigger: {koz['trigger']}" + ("  |  bias=up (range/uptrend)" if side=="long" else "  |  bias=down (wave-3-down)"),
                      f"\U0001F4B2 Entry: {_fmt_px(_ep)}",
                      f"\U0001F6D1 Stop-loss: {_fmt_px(_sl)} ({koz['risk_pct']:.1f}% risk)",
@@ -508,18 +547,22 @@ def main():
             kf = add_signal(hdr, lines, "koenz:" + pair, KOENZ_COOLDOWN_H)
             state["last_alert"]["koenz:" + pair] = now.isoformat()
 
-        # --- Strategy C: EW + Fib confluence on liquidity sweeps (daily bars) ---
-        ewc_res = None
-        try:
-            dd = fetch_daily_ohlc(pair, source)
-            ewc_res = ewc_scan(dd)
-        except Exception as e:
-            print(f"[warn] {pair}: EW/Fib scan failed ({e})")
+        # --- Strategy C: EW + Fib confluence on liquidity sweeps (multi-TF: 15m/1h/4h) ---
+        ewc_res = None; ewc_tf = None
+        for tf, _tok in MTF_TIMEFRAMES:
+            try:
+                dd = fetch_ohlc_tf(pair, source, tf)
+                if dd is not None and len(dd) >= 60:
+                    res = ewc_scan(dd)
+                    if res:
+                        ewc_res = res; ewc_tf = tf; break   # first TF that fires wins
+            except Exception as e:
+                print(f"[warn] {pair}: EW/Fib scan ({tf}) failed ({e})")
 
         if ewc_res and pair not in fired_this_run:
             side = ewc_res["side"]
             emoji = "\U0001F7E2" if side == "long" else "\U0001F534"
-            label = "LONG (sweep + fib confluence)" if side == "long" else "SHORT (impulse fade)"
+            label = f"LONG (sweep + fib confluence) [{ewc_tf}]" if side == "long" else f"SHORT (impulse fade) [{ewc_tf}]"
             _ep = ewc_res["price"]; _sl = ewc_res["stop"]
             _tp = _tp_from_stop(_ep, _sl, side)
             lines = [f"{emoji} {pair} \u2014 {label}", f"\U0001F4B2 Entry: {_fmt_px(_ep)}",
