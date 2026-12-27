@@ -454,11 +454,10 @@ def send_notify(msg, user, dry_run):
         return True
 
     def _post(url):
-        # Use http.client directly, NOT urllib. CallMeBot serves text.php with
-        # Transfer-Encoding: chunked; urllib's higher-level response handling sometimes
-        # mis-parses that framing and raises a bogus 5xx (HTTPError) even though the message
-        # was delivered and the body is intact. http.client reads the raw status correctly, so
-        # a successful send reports a clean 200 instead of a phantom 500/503.
+        # Use http.client directly rather than urllib: it returns the raw response status without
+        # wrapping it in an exception, keeping the retry logic simple. (CallMeBot serves text.php with
+        # Transfer-Encoding: chunked and can return a 5xx while still carrying its normal success page —
+        # e.g. when the per-user rate limit ~8 msgs/240min is exhausted.)
         parts = urllib.parse.urlsplit(url)
         conn = http.client.HTTPSConnection(parts.netloc, timeout=30)
         try:
@@ -466,11 +465,6 @@ def send_notify(msg, user, dry_run):
                          headers={"User-Agent": "Mozilla/5.0", "Connection": "close"})
             resp = conn.getresponse()
             body = resp.read(200).decode("utf-8", "replace")
-            if os.environ.get("CMB_DIAG"):   # TEMP: reveal what the runner sees on 5xx
-                hdrs = {k.lower(): v for k, v in resp.getheaders()}
-                print(f"[diag] status={resp.status} reason={getattr(resp,'reason','')!r}")
-                for h in ("location","server","via","x-cache","cf-ray","content-length","transfer-encoding"):
-                    if h in hdrs: print(f"[diag]   {h}: {hdrs[h][:70]}")
             return resp.status, body
         finally:
             try:

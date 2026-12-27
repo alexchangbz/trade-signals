@@ -28,7 +28,6 @@ jobs:
       - name: Run signal scan
         env:
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
-          CMB_DIAG: "1"               # TEMP diagnostic — reveal CallMeBot 5xx headers in runner
         run: python signal_engine.py
 
       - name: Show summary
