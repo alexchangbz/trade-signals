@@ -462,18 +462,18 @@ def send_notify(msg, user, dry_run):
 
     url = TELEGRAM_URL.format(user=urllib.parse.quote(str(user)), text=urllib.parse.quote(msg))
     last_err = None
-    for attempt in range(1, 4):          # up to 3 attempts; the relay 500s are transient
+    for attempt in range(1, 5):           # up to 4 attempts; relay blips can outlast a tight window
         try:
             status, body = _post(url)
-            print(f"[notify] telegram -> HTTP {status} {body[:80]}")
+            print(f"[notify] telegram -> HTTP {status} (attempt {attempt}) {body[:60]}")
             if status == 200:
                 return True
             last_err = f"HTTP {status}"
         except Exception as e:
             last_err = str(e)
-        if attempt < 3:
-            time.sleep(3 * attempt)      # small backoff before retry (3s, then 6s)
-    print(f"[error] telegram send failed after 3 attempts ({last_err})")
+        if attempt < 4:
+            time.sleep(5 * attempt)       # backoff before retry (5s, 10s, 15s) -> ~30s window
+    print(f"[error] telegram send failed after {attempt} attempts ({last_err})")
     return False
 
 
