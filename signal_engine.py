@@ -445,7 +445,10 @@ def resolve_credentials(cfg):
 def send_notify(msg, user, dry_run):
     """Send one signal via CallMeBot Telegram (text.php). Single channel — no fallback.
 
-    Retries up to 3x on transient failures (e.g. the occasional HTTP 5xx from the relay)."""
+    Note on reliability: CallMeBot throttles hard (~8 msgs / 240 min) and its relay throws
+    transient 5xx/503 when a bot number is flagged or the quota is momentarily spent. Normal use
+    stays well under the cap (signals are cooldown-gated per pair), so we only need to ride out brief
+    blips: retry up to 3x on transient failures, spaced ~10s apart."""
     if dry_run:
         print("\n--- [DRY-RUN] notify message ---\n" + msg + "\n--- end ---")
         return True
@@ -462,19 +465,31 @@ def send_notify(msg, user, dry_run):
 
     url = TELEGRAM_URL.format(user=urllib.parse.quote(str(user)), text=urllib.parse.quote(msg))
     last_err = None
-    for attempt in range(1, 5):           # up to 4 attempts; relay blips can outlast a tight window
+    for attempt in range(1, 4):           # up to 3 attempts; ride out transient relay blips
         try:
             status, body = _post(url)
-            print(f"[notify] telegram -> HTTP {status} (attempt {attempt}) {body[:60]}")
+            print(f"[notify] telegram -> HTTP {status} (attempt {attempt})")
             if status == 200:
                 return True
             last_err = f"HTTP {status}"
+        except urllib.error.HTTPError as e:   # retryable relay/rate-limit errors surface here
+            code = e.code
+            print(f"[notify] telegram -> HTTP {code} (attempt {attempt})")
+            if status_is_transient(code):
+                last_err = f"HTTP {code}"
+            else:
+                return False             # 4xx config error (bad user, etc.) — don't retry
         except Exception as e:
             last_err = str(e)
-        if attempt < 4:
-            time.sleep(5 * attempt)       # backoff before retry (5s, 10s, 15s) -> ~30s window
+        if attempt < 3:
+            time.sleep(10 * attempt)      # backoff before retry (10s, then 20s) -> ~30s window
     print(f"[error] telegram send failed after {attempt} attempts ({last_err})")
     return False
+
+
+def status_is_transient(code):
+    """True for errors worth retrying: relay 5xx + rate-limit 429."""
+    return code == 429 or code >= 500
 
 
 def send_test(user, cfg):
