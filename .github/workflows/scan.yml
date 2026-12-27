@@ -28,8 +28,6 @@ jobs:
       - name: Run signal scan
         env:
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
-          CALLMEBOT_PHONE: ${{ secrets.CALLMEBOT_PHONE }}
-          CALLMEBOT_KEY:   ${{ secrets.CALLMEBOT_KEY }}
         run: python signal_engine.py
 
       - name: Show summary
