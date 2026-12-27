@@ -474,7 +474,11 @@ def send_notify(msg, user, dry_run):
             last_err = f"HTTP {status}"
         except urllib.error.HTTPError as e:   # retryable relay/rate-limit errors surface here
             code = e.code
-            print(f"[notify] telegram -> HTTP {code} (attempt {attempt})")
+            try:
+                _body = e.read(120).decode("utf-8", "replace").strip()   # what did the relay actually say?
+            except Exception:
+                _body = ""
+            print(f"[notify] telegram -> HTTP {code} (attempt {attempt}) {_body[:90]}")
             if status_is_transient(code):
                 last_err = f"HTTP {code}"
             else:
