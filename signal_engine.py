@@ -9,7 +9,7 @@ Usage:
   python signal_engine.py            # scan pairs + send Telegram alerts for new signals
   python signal_engine.py --dry-run  # print messages instead of sending (Telegram)
 """
-import sys, time, json, urllib.parse, urllib.request, urllib.error
+import sys, time, json, http.client, urllib.parse, urllib.request, urllib.error
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -454,10 +454,24 @@ def send_notify(msg, user, dry_run):
         return True
 
     def _post(url):
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        # Use http.client directly, NOT urllib. CallMeBot serves text.php with
+        # Transfer-Encoding: chunked; urllib's higher-level response handling sometimes
+        # mis-parses that framing and raises a bogus 5xx (HTTPError) even though the message
+        # was delivered and the body is intact. http.client reads the raw status correctly, so
+        # a successful send reports a clean 200 instead of a phantom 500/503.
+        parts = urllib.parse.urlsplit(url)
+        conn = http.client.HTTPSConnection(parts.netloc, timeout=30)
+        try:
+            conn.request("GET", parts.path + ("?" + parts.query if parts.query else ""),
+                         headers={"User-Agent": "Mozilla/5.0", "Connection": "close"})
+            resp = conn.getresponse()
             body = resp.read(200).decode("utf-8", "replace")
             return resp.status, body
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     if not user:
         print("[error] no telegram_user configured (CALLMEBOT_USER / config.telegram_user)")
@@ -889,3 +903,4 @@ if __name__ == "__main__":
         summary_main()
     else:
         main()
+
