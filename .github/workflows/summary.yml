@@ -27,6 +27,7 @@ jobs:
       - name: Build + send morning briefing
         env:
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}   # Postgres signal-log (Neon/Supabase)
         run: python signal_engine.py --summary
 
       - name: Show summary in log
