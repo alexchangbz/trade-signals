@@ -31,6 +31,7 @@ jobs:
       - name: Run signal scan
         env:
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}   # Postgres signal-log (Neon/Supabase)
         run: python signal_engine.py
 
       - name: Show summary
