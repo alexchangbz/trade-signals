@@ -800,21 +800,20 @@ def build_dashboard_html():
         ecls = "g" if r.get("above_ema200")=="Y" else "r"
         fund = f"{float(r['funding_pct']):+.3f}%/8h" if r.get("funding_pct") is not None else "—"
 
-        def _aln(k9, k21):     # EMA alignment: 9 above/below 21 on this timeframe
-            v9, v21 = r.get(k9), r.get(k21)
-            if v9 is None or v21 is None: return '<span class="dim">—</span>'
-            a, b = float(v9), float(v21)
-            col  = "g" if a > b else "r"
-            gap  = abs(a - b) / b * 100 if b else 0
-            return f'<span class="{col}">{"▲" if a > b else "▼"} {gap:.2f}%</span>'
-        aln_1h, aln_4h = _aln("ema9_1h", "ema21_1h"), _aln("ema9_4h", "ema21_4h")
+        def _epx(v):           # exact EMA price: 4dp under $10, 2dp < $1k, else whole
+            if v is None: return "—"
+            a = float(v)
+            return f"{a:,.4f}" if a < 10 else (f"{a:,.2f}" if a < 1000 else f"{a:,.0f}")
         px   = float(r["entry"]) if r.get("entry") else 0
         pxs  = f"{px:,.2f}" if px < 1000 else f"{px:,.0f}"
         return (f'<div class="card"><div class="cpair">{_h.escape(r["pair"].replace("-USD",""))}</div>'
                 f'<div class="cpx">${pxs}</div>'
                 f'<div class="crow">RSI <b class="{cls}">{rsi:.1f}</b></div>'
                 f'<div class="crow {ecls}">{ema}</div>'
-                f'<div class="crow">EMA9/21 1h {aln_1h} · 4h {aln_4h}</div>'
+f'<div class="eblk"><span>1h EMA9</span><b>{_epx(r.get("ema9_1h"))}</b></div>'
+                f'<div class="eblk"><span>1h EMA21</span><b>{_epx(r.get("ema21_1h"))}</b></div>'
+                f'<div class="eblk"><span>4h EMA9</span><b>{_epx(r.get("ema9_4h"))}</b></div>'
+                f'<div class="eblk"><span>4h EMA21</span><b>{_epx(r.get("ema21_4h"))}</b></div>'
                 f'<div class="crow dim">fund {fund}</div>'
                 f'<div class="crow dim">{_h.escape(r["ts_my"] or "")}</div></div>')
 
@@ -845,14 +844,14 @@ def build_dashboard_html():
         e   = float(r["entry"]) if r.get("entry") else 0
         es  = (f"{e:,.2f}" if e<1000 else f"{e:,.0f}") if e else "—"
         rsiv= f'{float(r["rsi_daily"]):.1f}' if r.get("rsi_daily") is not None else "—"
-        v9, v21 = r.get("ema9_1h"), r.get("ema21_1h")
-        w9, w21 = r.get("ema9_4h"), r.get("ema21_4h")
-        def _a(x, y):
-            if x is None or y is None: return "—"
-            a_, b_ = float(x), float(y)
-            col = "g" if a_ > b_ else "r"
-            return f'<span class="{col}">{"▲" if a_ > b_ else "▼"}</span>'
-        emacell = f'{_a(v9, v21)} / {_a(w9, w21)}'
+        def _epx_t(v):         # compact price for table cells (4dp <$10, 2dp <$1k)
+            if v is None: return "—"
+            a = float(v)
+            return f"{a:,.3f}" if a < 10 else (f"{a:,.2f}" if a < 1000 else f"{a:,.0f}")
+        emacell = (f'<span class="dim">9</span> {_epx_t(r.get("ema9_1h"))} · '
+                   f'<span class="dim">21</span> {_epx_t(r.get("ema21_1h"))}<br>'
+                   f'<span class="dim">9</span> {_epx_t(r.get("ema9_4h"))} · '
+                   f'<span class="dim">21</span> {_epx_t(r.get("ema21_4h"))}')
         return (f'<tr{cls}><td class="dim">{_h.escape(r["ts_my"] or "")}</td>'
                 f'<td><b>{_h.escape(r["pair"].replace("-USD",""))}</b></td>'
                 f'<td>{typ}</td><td>{side}</td><td>{es}</td>'
@@ -878,7 +877,9 @@ h1{{font-size:19px;display:flex;justify-content:space-between;align-items:baseli
 .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:18px}}
 .card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}}
 .cpair{{color:var(--a);font-weight:700;letter-spacing:.5px}}.cpx{{font-size:19px;font-weight:600;margin:4px 0}}
-.crow{{font-size:12px;color:var(--dim)}}.crow b.dn{{color:var(--r)}}.crow b.ov{{color:var(--a)}}.g{{color:var(--g)}}.r{{color:var(--r)}}
+.crow{{font-size:12px;color:var(--dim)}}
+.eblk{{display:flex;justify-content:space-between;font-size:12px;padding:2.5px 0;border-top:1px solid var(--line)}}
+.eblk span{{color:var(--dim)}}.eblk b{{font-weight:600}}.crow b.dn{{color:var(--r)}}.crow b.ov{{color:var(--a)}}.g{{color:var(--g)}}.r{{color:var(--r)}}
 h2{{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);margin:18px 0 10px}}
 .sig{{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--a);border-radius:10px;padding:12px;margin-bottom:10px}}
 .sig.sl{{border-left-color:var(--g)}}.sig.ss{{border-left-color:var(--r)}}
@@ -901,7 +902,7 @@ footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
 <div class="grid">{cards}</div>
 <h2>Fired signals ({len(sig_rows)})</h2>{sigs}
 <h2>Full log (newest 60)</h2>
-<table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>E200</th><th>EMA 1h/4h</th><th>F&amp;G</th></tr>{logs}</table>
+<table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>E200</th><th>EMA9 · EMA21<br><span class="dim" style="font-weight:400">top 1h / bottom 4h</span></th><th>F&amp;G</th></tr>{logs}</table>
 <footer>alexchangbz/trade-signals · data from Neon (trade-signal) · refreshes every scan (~30 min)</footer>
 </body></html>"""
 
