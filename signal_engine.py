@@ -663,7 +663,7 @@ def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line
     """Build the row(s) for one pair this scan (one per fired signal; a single idle row if none)."""
     now_utc = datetime.now(timezone.utc)
     fg_val  = int(fg["value"]) if fg else None
-    fund = ""
+    fund = None                      # NUMERIC col — must be NULL, not "", when no deriv data
     if deriv_line:
         m = _re.search(r"funding\s*([+-]?[\d.]+)%", deriv_line)
         fund = float(m.group(1)) if m else None
