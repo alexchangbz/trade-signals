@@ -2,9 +2,9 @@ name: Morning Market Briefing (daily)
 
 on:
   schedule:
-    # 00:30 UTC == 08:30 MYT (Malaysia, UTC+8, no DST). The analysis reflects the
-    # market as of ~8am MYT (the 8am cut-off): daily bar close-up-to-now + current funding.
-    - cron: "30 0 * * *"
+    # 00:17 UTC == 08:17 MYT (Malaysia, UTC+8, no DST). Off the :00/:30 window on purpose — GitHub's
+    # scheduler delays jobs landing on round minutes under load; an odd minute fires more reliably.
+    - cron: "17 0 * * *"
   workflow_dispatch:            # manual trigger from the Actions tab
 
 permissions:
