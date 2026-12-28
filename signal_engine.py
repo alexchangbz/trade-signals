@@ -627,7 +627,8 @@ import re as _re
 _SIGNALS_DDL = """
 CREATE TABLE IF NOT EXISTS signals (
     id          BIGSERIAL PRIMARY KEY,
-    ts          TIMESTAMPTZ  NOT NULL,        -- scan time (UTC); display in MYT (+8)
+    ts          TIMESTAMPTZ  NOT NULL,        -- scan time (UTC), kept for ordering/backups
+    ts_my       TEXT,                          -- human-readable MYT string: DD/MM/YY HH:MMPM
     pair        TEXT         NOT NULL,
     signal_type TEXT,                          -- e.g. 'LUK PULLBACK BUY' or '(none)' when idle
     side        TEXT,                          -- Long / Short / '' 
@@ -662,6 +663,8 @@ def _db_conn():
 def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line, fg):
     """Build the row(s) for one pair this scan (one per fired signal; a single idle row if none)."""
     now_utc = datetime.now(timezone.utc)
+    _m = _myt(now_utc)
+    ts_my = f"{_m:%d/%m/%y} " + f"{_m:%I:%M%p}".replace(" ", "")      # e.g. '28/12/26 09:19AM' MYT
     fg_val  = int(fg["value"]) if fg else None
     fund = None                      # NUMERIC col — must be NULL, not "", when no deriv data
     if deriv_line:
@@ -688,7 +691,7 @@ def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line
     if signals:
         for sig in signals:
             stype,side,entry,stop,tp,tf = sig_fields(sig)
-            rows.append((now_utc,pair,stype,side,entry,stop,tp,round(last_r,2),
+            rows.append((now_utc,ts_my,pair,stype,side,entry,stop,tp,round(last_r,2),
                          "Y" if above else "N",fund,fg_val,tf,"signal"))
     else:
         live=[]
@@ -696,7 +699,7 @@ def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line
         if koz:     live.append(f"koenz-{koz['side']}")
         if ewc_res: live.append("ew-fib-live")
         note = "idle"+((" | "+", ".join(live)) if live else "")
-        rows.append((now_utc,pair,"(none)",None,price,None,None,round(last_r,2),
+        rows.append((now_utc,ts_my,pair,"(none)",None,price,None,None,round(last_r,2),
                      "Y" if above else "N",fund,fg_val,None,note))
     return rows
 
@@ -710,11 +713,15 @@ def log_scan_rows(rows):
         with conn:                              # commits/rolls back per batch
             with conn.cursor() as cur:
                 cur.execute(_SIGNALS_DDL)       # idempotent table + index create
+                # one-time migration for tables created before ts_my existed:
+                cur.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS ts_my TEXT")
+                cur.execute("""UPDATE signals SET ts_my = to_char(ts AT TIME ZONE 'Asia/Kuala_Lumpur',
+                               'DD/MM/YY HH12:MIAM') WHERE ts_my IS NULL""")   # backfill old rows (idempotent)
                 cur.executemany(
                     """INSERT INTO signals
-                       (ts,pair,signal_type,side,entry,stop_loss,take_profit,rsi_daily,
+                       (ts,ts_my,pair,signal_type,side,entry,stop_loss,take_profit,rsi_daily,
                         above_ema200,funding_pct,fear_greed,timeframe,notes)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", rows)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", rows)
         return True
     except Exception as e:
         print(f"[warn] signal-log insert failed ({e})")
