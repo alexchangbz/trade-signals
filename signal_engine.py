@@ -775,7 +775,8 @@ def build_dashboard_html():
     """Query signals + latest scan state from Neon and render the dashboard page."""
     rows = _mcp_query(
         "SELECT id, ts_my, pair, signal_type, side, entry, stop_loss, take_profit,"
-        " rsi_daily, above_ema200, funding_pct, fear_greed, timeframe, notes"
+        " rsi_daily, above_ema200, funding_pct, fear_greed, timeframe,"
+        " ema9_1h, ema21_1h, ema9_4h, ema21_4h, notes"
         " FROM signals ORDER BY id DESC LIMIT 500;")
     if not rows: return None
 
@@ -798,12 +799,22 @@ def build_dashboard_html():
         ema  = "▲ above EMA200" if r.get("above_ema200")=="Y" else "▼ below EMA200"
         ecls = "g" if r.get("above_ema200")=="Y" else "r"
         fund = f"{float(r['funding_pct']):+.3f}%/8h" if r.get("funding_pct") is not None else "—"
+
+        def _aln(k9, k21):     # EMA alignment: 9 above/below 21 on this timeframe
+            v9, v21 = r.get(k9), r.get(k21)
+            if v9 is None or v21 is None: return '<span class="dim">—</span>'
+            a, b = float(v9), float(v21)
+            col  = "g" if a > b else "r"
+            gap  = abs(a - b) / b * 100 if b else 0
+            return f'<span class="{col}">{"▲" if a > b else "▼"} {gap:.2f}%</span>'
+        aln_1h, aln_4h = _aln("ema9_1h", "ema21_1h"), _aln("ema9_4h", "ema21_4h")
         px   = float(r["entry"]) if r.get("entry") else 0
         pxs  = f"{px:,.2f}" if px < 1000 else f"{px:,.0f}"
         return (f'<div class="card"><div class="cpair">{_h.escape(r["pair"].replace("-USD",""))}</div>'
                 f'<div class="cpx">${pxs}</div>'
                 f'<div class="crow">RSI <b class="{cls}">{rsi:.1f}</b></div>'
                 f'<div class="crow {ecls}">{ema}</div>'
+                f'<div class="crow">EMA9/21 1h {aln_1h} · 4h {aln_4h}</div>'
                 f'<div class="crow dim">fund {fund}</div>'
                 f'<div class="crow dim">{_h.escape(r["ts_my"] or "")}</div></div>')
 
@@ -834,11 +845,20 @@ def build_dashboard_html():
         e   = float(r["entry"]) if r.get("entry") else 0
         es  = (f"{e:,.2f}" if e<1000 else f"{e:,.0f}") if e else "—"
         rsiv= f'{float(r["rsi_daily"]):.1f}' if r.get("rsi_daily") is not None else "—"
+        v9, v21 = r.get("ema9_1h"), r.get("ema21_1h")
+        w9, w21 = r.get("ema9_4h"), r.get("ema21_4h")
+        def _a(x, y):
+            if x is None or y is None: return "—"
+            a_, b_ = float(x), float(y)
+            col = "g" if a_ > b_ else "r"
+            return f'<span class="{col}">{"▲" if a_ > b_ else "▼"}</span>'
+        emacell = f'{_a(v9, v21)} / {_a(w9, w21)}'
         return (f'<tr{cls}><td class="dim">{_h.escape(r["ts_my"] or "")}</td>'
                 f'<td><b>{_h.escape(r["pair"].replace("-USD",""))}</b></td>'
                 f'<td>{typ}</td><td>{side}</td><td>{es}</td>'
                 f'<td>{rsiv}</td>'
                 f'<td>{"▲" if r.get("above_ema200")=="Y" else "▼"}</td>'
+                f'<td>{emacell}</td>'
                 f'<td>{r.get("fear_greed") or "—"}</td></tr>')
 
     cards = "".join(pair_card(latest[p]) for p in ["BTC-USD","ETH-USD","AVAX-USD","LINK-USD","XAU-USD"] if p in latest)
@@ -881,7 +901,7 @@ footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
 <div class="grid">{cards}</div>
 <h2>Fired signals ({len(sig_rows)})</h2>{sigs}
 <h2>Full log (newest 60)</h2>
-<table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>EMA</th><th>F&amp;G</th></tr>{logs}</table>
+<table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>E200</th><th>EMA 1h/4h</th><th>F&amp;G</th></tr>{logs}</table>
 <footer>alexchangbz/trade-signals · data from Neon (trade-signal) · refreshes every scan (~30 min)</footer>
 </body></html>"""
 
