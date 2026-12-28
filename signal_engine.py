@@ -615,6 +615,114 @@ def summary_main():
 
 
 
+# ════════════════════════════════════════════════════════════════════════════
+# SIGNAL LOG — every scan (fired or idle) is appended to a Postgres table.
+# The runner is ephemeral, so we persist over the network via DATABASE_URL rather
+# than committing a file back. Download + convert to Excel manually whenever you like:
+#   SELECT * FROM signals ORDER BY ts;  -> export from your SQL client / psql \copy CSV.
+# Table auto-creates on first run (CREATE TABLE IF NOT EXISTS).
+# ════════════════════════════════════════════════════════════════════════════
+import re as _re
+
+_SIGNALS_DDL = """
+CREATE TABLE IF NOT EXISTS signals (
+    id          BIGSERIAL PRIMARY KEY,
+    ts          TIMESTAMPTZ  NOT NULL,        -- scan time (UTC); display in MYT (+8)
+    pair        TEXT         NOT NULL,
+    signal_type TEXT,                          -- e.g. 'LUK PULLBACK BUY' or '(none)' when idle
+    side        TEXT,                          -- Long / Short / '' 
+    entry       NUMERIC(18,6),
+    stop_loss   NUMERIC(18,6),
+    take_profit NUMERIC(18,6),
+    rsi_daily   NUMERIC(5,2),
+    above_ema200 TEXT,                         -- 'Y' / 'N'
+    funding_pct NUMERIC(9,4),                  -- %/8h from derivatives line (nullable)
+    fear_greed  INTEGER,                       -- alternative.me F&G index (nullable)
+    timeframe   TEXT,                          -- e.g. '1h','D/W','15m'
+    notes       TEXT                           -- 'signal' / 'idle | luk-live,...' 
+);
+CREATE INDEX IF NOT EXISTS signals_ts_idx  ON signals (ts);
+CREATE INDEX IF NOT EXISTS signals_pair_idx ON signals (pair, ts);
+"""
+
+def _db_conn():
+    """Open a Postgres connection from DATABASE_URL. Returns None if unset/unavailable."""
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        return None
+    try:
+        import psycopg2
+        # sslmode=require is what Neon/Supabase expect; harmless on most hosts
+        conn = psycopg2.connect(url, sslmode="require" if "sslmode" not in url else None)
+        return conn
+    except Exception as e:
+        print(f"[warn] signal-log DB connect failed ({e})")
+        return None
+
+def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line, fg):
+    """Build the row(s) for one pair this scan (one per fired signal; a single idle row if none)."""
+    now_utc = datetime.now(timezone.utc)
+    fg_val  = int(fg["value"]) if fg else None
+    fund = ""
+    if deriv_line:
+        m = _re.search(r"funding\s*([+-]?[\d.]+)%", deriv_line)
+        fund = float(m.group(1)) if m else None
+
+    def sig_fields(sig):
+        hdr, lines = sig
+        text = "\n".join(lines)
+        stype = hdr.split("\u2014")[-1].strip() if "\u2014" in hdr else hdr.strip()
+        side  = ""
+        up = text.upper()
+        if "LONG" in up:  side = "Long"
+        elif "SHORT" in up: side = "Short"
+        def grab(label):
+            m=_re.search(_re.escape(label)+r":\s*([\d,.]+)",text)
+            return float(m.group(1).replace(",","")) if m else None
+        entry=grab("\U0001F4B2 Entry"); stop=grab("Stop-loss"); tp=grab("Take-profit")
+        mt=_re.search(r"\[([0-9A-Za-z/]+)\]", lines[0] if lines else "")
+        tf=mt.group(1) if mt else None
+        return stype, side, entry, stop, tp, tf
+
+    rows=[]
+    if signals:
+        for sig in signals:
+            stype,side,entry,stop,tp,tf = sig_fields(sig)
+            rows.append((now_utc,pair,stype,side,entry,stop,tp,round(last_r,2),
+                         "Y" if above else "N",fund,fg_val,tf,"signal"))
+    else:
+        live=[]
+        if luk:     live.append("luk-live")
+        if koz:     live.append(f"koenz-{koz['side']}")
+        if ewc_res: live.append("ew-fib-live")
+        note = "idle"+((" | "+", ".join(live)) if live else "")
+        rows.append((now_utc,pair,"(none)",None,price,None,None,round(last_r,2),
+                     "Y" if above else "N",fund,fg_val,None,note))
+    return rows
+
+def log_scan_rows(rows):
+    """Insert rows into Postgres (auto-creating the table). Best-effort: logs a warning on failure."""
+    conn = _db_conn()
+    if conn is None:
+        return False
+    try:
+        import psycopg2.extras as _ex
+        with conn:                              # commits/rolls back per batch
+            with conn.cursor() as cur:
+                cur.execute(_SIGNALS_DDL)       # idempotent table + index create
+                cur.executemany(
+                    """INSERT INTO signals
+                       (ts,pair,signal_type,side,entry,stop_loss,take_profit,rsi_daily,
+                        above_ema200,funding_pct,fear_greed,timeframe,notes)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", rows)
+        return True
+    except Exception as e:
+        print(f"[warn] signal-log insert failed ({e})")
+        try: conn.close()
+        except Exception: pass
+        return False
+
+
 def main():
     dry_run = "--dry-run" in sys.argv
     cfg = load_json(CONFIG_FILE, {})
@@ -886,6 +994,13 @@ def main():
             tag = header.split("\u2014")[-1].strip() if "\u2014" in header else header
             print(f"[{'ok' if ok else 'FAIL'}] {pair}: {tag}")
             fired += 1
+
+        # ── SIGNAL LOG: append this pair's row(s) to the Postgres signals table ──
+        try:
+            log_scan_rows(_log_rows(pair, price, last_r, above, luk, koz, ewc_res,
+                                    signals, deriv_line, fg))
+        except Exception as _e:
+            print(f"[warn] {pair}: signal-log write failed ({_e})")
 
         # status line when nothing fired
         if not signals:
