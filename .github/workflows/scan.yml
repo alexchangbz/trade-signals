@@ -38,7 +38,11 @@ jobs:
       - name: Publish dashboard to gh-pages
         if: always() && hashFiles('index.html') != ''
         env:
-          DASH_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # step-level so it isn't masked by the checkout token
+          DASH_TOKEN: ${{ secrets.GITHUB_TOKEN }}    # step-level so it isn't masked by the checkout token
+          GIT_AUTHOR_NAME: signal-bot                # -c identity only covers committer; author needs these too
+          GIT_AUTHOR_EMAIL: signal-bot@users.noreply.github.com
+          GIT_COMMITTER_NAME: signal-bot
+          GIT_COMMITTER_EMAIL: signal-bot@users.noreply.github.com
         run: |
           export HOME=/tmp/dash-home && mkdir -p "$HOME"      # fresh HOME -> local config, no empty-ident fatal
           git config user.name  "signal-bot"
