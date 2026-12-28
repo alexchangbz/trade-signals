@@ -37,14 +37,17 @@ jobs:
 
       - name: Publish dashboard to gh-pages
         if: always() && hashFiles('index.html') != ''
+        env:
+          DASH_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # step-level so it isn't masked by the checkout token
         run: |
+          export HOME=/tmp/dash-home && mkdir -p "$HOME"      # fresh HOME -> local config, no empty-ident fatal
           git config user.name  "signal-bot"
           git config user.email "signal-bot@users.noreply.github.com"
           # orphan branch holding only index.html — no history bloat on master
           cp index.html /tmp/index.html
           mkdir -p /tmp/ghpages && cd /tmp/ghpages
           git init -b gh-pages -q
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git remote add origin "https://x-access-token:${DASH_TOKEN}@github.com/${{ github.repository }}.git"
           cp /tmp/index.html index.html
           git add index.html
           git commit -m "dashboard: $(date -u +'%Y-%m-%d %H:%M UTC')" -q || exit 0
