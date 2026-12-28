@@ -848,16 +848,14 @@ f'<div class="eblk"><span>1h EMA9</span><b>{_epx(r.get("ema9_1h"))}</b></div>'
             if v is None: return "—"
             a = float(v)
             return f"{a:,.3f}" if a < 10 else (f"{a:,.2f}" if a < 1000 else f"{a:,.0f}")
-        emacell = (f'<span class="dim">9</span> {_epx_t(r.get("ema9_1h"))} · '
-                   f'<span class="dim">21</span> {_epx_t(r.get("ema21_1h"))}<br>'
-                   f'<span class="dim">9</span> {_epx_t(r.get("ema9_4h"))} · '
-                   f'<span class="dim">21</span> {_epx_t(r.get("ema21_4h"))}')
+        emacells = "".join(
+            f'<td class="ema">{_epx_t(r.get(k))}</td>' for k in ("ema9_1h","ema21_1h","ema9_4h","ema21_4h"))
         return (f'<tr{cls}><td class="dim">{_h.escape(r["ts_my"] or "")}</td>'
                 f'<td><b>{_h.escape(r["pair"].replace("-USD",""))}</b></td>'
                 f'<td>{typ}</td><td>{side}</td><td>{es}</td>'
                 f'<td>{rsiv}</td>'
                 f'<td>{"▲" if r.get("above_ema200")=="Y" else "▼"}</td>'
-                f'<td>{emacell}</td>'
+                f'{emacells}'
                 f'<td>{r.get("fear_greed") or "—"}</td></tr>')
 
     cards = "".join(pair_card(latest[p]) for p in ["BTC-USD","ETH-USD","AVAX-USD","LINK-USD","XAU-USD"] if p in latest)
@@ -889,6 +887,7 @@ h2{{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);
 table{{width:100%;border-collapse:collapse;background:var(--panel);border-radius:10px;overflow:hidden;font-size:13px}}
 th,td{{padding:8px 9px;text-align:left;border-bottom:1px solid var(--line)}}th{{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}}
 tr.sigrow td{{background:#16241c}}.dim{{color:var(--dim)}}
+.twrap{{overflow-x:auto}}td.ema{{font-size:12px;white-space:nowrap}}
 footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
 </style></head><body>
 <h1>⚡ Trade Signals <small>updated {now_myt} MYT · Neon DB</small></h1>
@@ -902,7 +901,7 @@ footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
 <div class="grid">{cards}</div>
 <h2>Fired signals ({len(sig_rows)})</h2>{sigs}
 <h2>Full log (newest 60)</h2>
-<table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>E200</th><th>EMA9 · EMA21<br><span class="dim" style="font-weight:400">top 1h / bottom 4h</span></th><th>F&amp;G</th></tr>{logs}</table>
+<div class="twrap"><table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>E200</th><th>1h E9</th><th>1h E21</th><th>4h E9</th><th>4h E21</th><th>F&amp;G</th></tr>{logs}</table></div>
 <footer>alexchangbz/trade-signals · data from Neon (trade-signal) · refreshes every scan (~30 min)</footer>
 </body></html>"""
 
