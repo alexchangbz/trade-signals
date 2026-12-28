@@ -730,6 +730,163 @@ def log_scan_rows(rows):
         return False
 
 
+# ════════════════════════════════════════════════════════════════════════════
+# DASHBOARD — after each scan, pull the signals table from Neon (via the read-only
+# MCP endpoint) and render a mobile-friendly dark HTML page -> index.html.
+# The workflow publishes it to the gh-pages branch: alexchangbz.github.io/trade-signals/
+# Best-effort: any failure just skips publishing; scans are never affected.
+# ════════════════════════════════════════════════════════════════════════════
+MCP_URL = "https://mcp.neon.tech/mcp?readonly=true&projectId=noisy-thunder-29629862"
+
+def _mcp_query(sql):
+    """Run one SQL statement through the Neon MCP endpoint; return list-of-dicts."""
+    import http.client, json as _json, urllib.parse as _up
+    u = _up.urlsplit(MCP_URL)
+    body = _json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                        "params":{"name":"run_sql","arguments":{"sql":sql}}})
+    conn_cls = http.client.HTTPSConnection if u.scheme=="https" else http.client.HTTPConnection
+    conn = conn_cls(u.netloc, timeout=45)
+    tok = os.environ.get("NEON_MCP_KEY", "")
+    headers = {"Authorization": f"Bearer {tok}", "Content-Type":"application/json",
+               "Accept":"application/json, text/event-stream"} if tok else \
+              {"Content-Type":"application/json","Accept":"application/json, text/event-stream"}
+    conn.request("POST", u.path + (("?" + u.query) if u.query else ""), body=body, headers=headers)
+    resp = conn.getresponse(); raw = resp.read().decode(errors="replace"); conn.close()
+    for ln in raw.split("\n"):
+        if ln.startswith("data:"):
+            j = _json.loads(ln[5:].strip())["result"]
+            sc = j.get("structuredContent", {}).get("data") or {}
+            return sc.get("rows") or _json.loads(j["content"][0]["text"])
+    return []
+
+def build_dashboard_html():
+    """Query signals + latest scan state from Neon and render the dashboard page."""
+    rows = _mcp_query(
+        "SELECT id, ts_my, pair, signal_type, side, entry, stop_loss, take_profit,"
+        " rsi_daily, above_ema200, funding_pct, fear_greed, timeframe, notes"
+        " FROM signals ORDER BY id DESC LIMIT 500;")
+    if not rows: return None
+
+    import html as _h
+    from collections import Counter
+    now_myt = f"{_myt(datetime.now(timezone.utc)):%d/%m/%y %I:%M%p}"
+
+    # latest snapshot per pair (for the hero cards)
+    latest = {}
+    for r in rows:                       # already newest-first
+        if r["pair"] not in latest: latest[r["pair"]] = r
+    fg = next((r.get("fear_greed") for r in rows if r.get("fear_greed")), "—")
+
+    sig_rows   = [r for r in rows if (r.get("signal_type") or "(none)") != "(none)"]
+    idle_count = len(rows) - len(sig_rows)
+
+    def pair_card(r):
+        rsi  = float(r["rsi_daily"]) if r.get("rsi_daily") else 0
+        cls  = "dn" if rsi < 40 else ("ov" if rsi > 60 else "")
+        ema  = "▲ above EMA200" if r.get("above_ema200")=="Y" else "▼ below EMA200"
+        ecls = "g" if r.get("above_ema200")=="Y" else "r"
+        fund = f"{float(r['funding_pct']):+.3f}%/8h" if r.get("funding_pct") is not None else "—"
+        px   = float(r["entry"]) if r.get("entry") else 0
+        pxs  = f"{px:,.2f}" if px < 1000 else f"{px:,.0f}"
+        return (f'<div class="card"><div class="cpair">{_h.escape(r["pair"].replace("-USD",""))}</div>'
+                f'<div class="cpx">${pxs}</div>'
+                f'<div class="crow">RSI <b class="{cls}">{rsi:.1f}</b></div>'
+                f'<div class="crow {ecls}">{ema}</div>'
+                f'<div class="crow dim">fund {fund}</div>'
+                f'<div class="crow dim">{_h.escape(r["ts_my"] or "")}</div></div>')
+
+    def sig_card(r):
+        side = (r.get("side") or "").upper()
+        sc   = "sl" if side=="LONG" else ("ss" if side=="SHORT" else "sn")
+        tpct = ""
+        try:
+            e,s,t = float(r["entry"]), float(r["stop_loss"]), float(r["take_profit"])
+            risk=abs(e-s); rew=abs(t-e)
+            tpct=f"{rew/risk:.1f}R" if risk else ""
+        except Exception: pass
+        def px(x): 
+            v=float(x); return f"${v:,.2f}" if v<1000 else f"${v:,.0f}"
+        return (f'<div class="sig {sc}"><div class="sh"><b>{_h.escape(r["pair"])}</b> '
+                f'<span class="badge">{side or "SIGNAL"}</span>'
+                f'<span class="dim"> {_h.escape(r["ts_my"] or "")}</span></div>'
+                f'<div class="stype">{_h.escape(r.get("signal_type") or "")} · {_h.escape(r.get("timeframe") or "")} {tpct}</div>'
+                f'<div class="sgrid"><div>Entry<br><b>{px(r["entry"]) if r.get("entry") else "—"}</b></div>'
+                f'<div>Stop<br><b class="r">{px(r["stop_loss"]) if r.get("stop_loss") else "—"}</b></div>'
+                f'<div>Target<br><b class="g">{px(r["take_profit"]) if r.get("take_profit") else "—"}</b></div></div></div>')
+
+    def log_row(r):
+        is_sig = (r.get("signal_type") or "(none)") != "(none)"
+        cls = ' class="sigrow"' if is_sig else ""
+        typ = _h.escape(r.get("signal_type") or "—")
+        side= r.get("side") or "—"
+        e   = float(r["entry"]) if r.get("entry") else 0
+        es  = (f"{e:,.2f}" if e<1000 else f"{e:,.0f}") if e else "—"
+        rsiv= f'{float(r["rsi_daily"]):.1f}' if r.get("rsi_daily") is not None else "—"
+        return (f'<tr{cls}><td class="dim">{_h.escape(r["ts_my"] or "")}</td>'
+                f'<td><b>{_h.escape(r["pair"].replace("-USD",""))}</b></td>'
+                f'<td>{typ}</td><td>{side}</td><td>{es}</td>'
+                f'<td>{rsiv}</td>'
+                f'<td>{"▲" if r.get("above_ema200")=="Y" else "▼"}</td>'
+                f'<td>{r.get("fear_greed") or "—"}</td></tr>')
+
+    cards = "".join(pair_card(latest[p]) for p in ["BTC-USD","ETH-USD","AVAX-USD","LINK-USD","XAU-USD"] if p in latest)
+    sigs  = "".join(sig_card(r) for r in sig_rows[:12]) or '<div class="dim" style="padding:8px">No signals logged yet — idle scans only.</div>'
+    logs  = "".join(log_row(r) for r in rows[:60])
+
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade Signals — Neon Dashboard</title>
+<style>
+:root{{--bg:#0b0e14;--panel:#131722;--line:#232a3d;--tx:#d8dee9;--dim:#6b7590;--g:#2ecc71;--r:#ff5c5c;--a:#f0b90b}}
+*{{box-sizing:border-box;margin:0}}body{{background:var(--bg);color:var(--tx);font:14px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;padding:16px;max-width:820px;margin:auto}}
+h1{{font-size:19px;display:flex;justify-content:space-between;align-items:baseline}}h1 small{{color:var(--dim);font-weight:400;font-size:12px}}
+.top{{display:flex;gap:10px;margin:14px 0}}.stat{{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}}
+.stat b{{font-size:20px;display:block}}.stat span{{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:18px}}
+.card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}}
+.cpair{{color:var(--a);font-weight:700;letter-spacing:.5px}}.cpx{{font-size:19px;font-weight:600;margin:4px 0}}
+.crow{{font-size:12px;color:var(--dim)}}.crow b.dn{{color:var(--r)}}.crow b.ov{{color:var(--a)}}.g{{color:var(--g)}}.r{{color:var(--r)}}
+h2{{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);margin:18px 0 10px}}
+.sig{{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--a);border-radius:10px;padding:12px;margin-bottom:10px}}
+.sig.sl{{border-left-color:var(--g)}}.sig.ss{{border-left-color:var(--r)}}
+.badge{{background:#232a3d;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;margin:0 6px}}
+.stype{{color:var(--dim);font-size:12px;margin:4px 0 8px}}
+.sgrid{{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center;font-size:12px;color:var(--dim)}}.sgrid b{{color:var(--tx);font-size:15px}}
+table{{width:100%;border-collapse:collapse;background:var(--panel);border-radius:10px;overflow:hidden;font-size:13px}}
+th,td{{padding:8px 9px;text-align:left;border-bottom:1px solid var(--line)}}th{{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}}
+tr.sigrow td{{background:#16241c}}.dim{{color:var(--dim)}}
+footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
+</style></head><body>
+<h1>⚡ Trade Signals <small>updated {now_myt} MYT · Neon DB</small></h1>
+<div class="top">
+<div class="stat"><b>{len(rows)}</b><span>rows logged</span></div>
+<div class="stat"><b class="g">{len(sig_rows)}</b><span>signals fired</span></div>
+<div class="stat"><b>{idle_count}</b><span>idle scans</span></div>
+<div class="stat"><b class="{'r' if int(fg)<25 else ('a' if fg!='—' and int(fg)<45 else 'g')}">{fg}</b><span>fear &amp; greed</span></div>
+</div>
+<h2>Market snapshot — latest per pair</h2>
+<div class="grid">{cards}</div>
+<h2>Fired signals ({len(sig_rows)})</h2>{sigs}
+<h2>Full log (newest 60)</h2>
+<table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>EMA</th><th>F&amp;G</th></tr>{logs}</table>
+<footer>alexchangbz/trade-signals · data from Neon (trade-signal) · refreshes every scan (~30 min)</footer>
+</body></html>"""
+
+def publish_dashboard():
+    """Render + write index.html. Publishing to gh-pages happens in the workflow."""
+    try:
+        html_txt = build_dashboard_html()
+        if not html_txt:
+            print("[dash] no rows yet — skipped"); return False
+        Path("index.html").write_text(html_txt, encoding="utf-8")
+        print(f"[dash] index.html written ({len(html_txt):,} bytes)")
+        return True
+    except Exception as e:
+        print(f"[warn] dashboard build failed ({e})")
+        return False
+
+
 def main():
     dry_run = "--dry-run" in sys.argv
     cfg = load_json(CONFIG_FILE, {})
@@ -1017,6 +1174,9 @@ def main():
 
     STATE_FILE.write_text(json.dumps(state))
     print(f"\nScanned {len(PAIRS)} pairs. Signals fired: {fired}. Open positions tracked: {len(state['positions'])}")
+
+    # ── DASHBOARD: render index.html from Neon data (publish step pushes to gh-pages) ──
+    publish_dashboard()
 
 
 if __name__ == "__main__":
