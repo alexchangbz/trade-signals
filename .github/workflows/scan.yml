@@ -1,11 +1,13 @@
-name: Trade Signal Scan (every 30m)
+name: Trade Signal Scan (every hour)
 
 on:
   schedule:
-    # */30 = every 30 min. Was */15, but GitHub's free-tier scheduler throttles high-frequency cron hard
-    # (observed ~4 runs/day instead of 96 — slots dropped under load). For multi-day swing holds, 30-min
-    # cadence catches every signal with margin while halving throttle exposure + runner-minute burn.
-    - cron: "*/30 * * * *"
+    # Hourly. Free-tier GitHub Actions throttles high-frequency crons hard — observed: */15 -> ~4 runs/day,
+    # then */30 still dropped most slots (7+ hours silent on a Sunday). At hourly each slot is cheaper to
+    # schedule and less likely to be deprioritized; for multi-day swing holds even 2-4 scans/day catches
+    # every signal with margin (cooldowns are 6h+, Luk/Koenz 24h). Runner burn also drops ~half:
+    # ~1,390 min/month — comfortably inside the free 2,000-min allowance.
+    - cron: "0 * * * *"
   workflow_dispatch:           # lets you trigger a run manually from the Actions tab
 
 permissions:
@@ -16,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 13
     concurrency:
-      group: scan-15m
+      group: scan-hourly
       cancel-in-progress: true   # skip a run if the previous is still going (avoid overlap)
     steps:
       - uses: actions/checkout@v4
