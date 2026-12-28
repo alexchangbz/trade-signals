@@ -1,8 +1,11 @@
-name: Trade Signal Scan (every 15m)
+name: Trade Signal Scan (every 30m)
 
 on:
   schedule:
-    - cron: "*/15 * * * *"    # every 15 minutes; alert only when a fresh buy/sell signal fires
+    # */30 = every 30 min. Was */15, but GitHub's free-tier scheduler throttles high-frequency cron hard
+    # (observed ~4 runs/day instead of 96 — slots dropped under load). For multi-day swing holds, 30-min
+    # cadence catches every signal with margin while halving throttle exposure + runner-minute burn.
+    - cron: "*/30 * * * *"
   workflow_dispatch:           # lets you trigger a run manually from the Actions tab
 
 permissions:
