@@ -9,7 +9,7 @@ on:
   workflow_dispatch:           # lets you trigger a run manually from the Actions tab
 
 permissions:
-  contents: read
+  contents: write        # needed to publish index.html -> gh-pages branch
 
 jobs:
   scan:
@@ -32,8 +32,20 @@ jobs:
         env:
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}   # Postgres signal-log (Neon/Supabase)
+          NEON_MCP_KEY: ${{ secrets.NEON_MCP_KEY }}    # read-only MCP key for dashboard queries
         run: python signal_engine.py
 
-      - name: Show summary
-        if: always()
-        run: echo "Scan finished. Check the step log above for signals fired."
+      - name: Publish dashboard to gh-pages
+        if: always() && hashFiles('index.html') != ''
+        run: |
+          git config user.name  "signal-bot"
+          git config user.email "signal-bot@users.noreply.github.com"
+          # orphan branch holding only index.html — no history bloat on master
+          cp index.html /tmp/index.html
+          mkdir -p /tmp/ghpages && cd /tmp/ghpages
+          git init -b gh-pages -q
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          cp /tmp/index.html index.html
+          git add index.html
+          git commit -m "dashboard: $(date -u +'%Y-%m-%d %H:%M UTC')" -q || exit 0
+          git push -f origin gh-pages -q && echo "[dash] published -> github.io"
