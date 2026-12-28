@@ -640,6 +640,10 @@ CREATE TABLE IF NOT EXISTS signals (
     funding_pct NUMERIC(9,4),                  -- %/8h from derivatives line (nullable)
     fear_greed  INTEGER,                       -- alternative.me F&G index (nullable)
     timeframe   TEXT,                          -- e.g. '1h','D/W','15m'
+    ema9_1h     NUMERIC(18,6),                 -- EMA9 on 1h close (momentum context)
+    ema21_1h    NUMERIC(18,6),
+    ema9_4h     NUMERIC(18,6),                 -- EMA9 on 4h close
+    ema21_4h    NUMERIC(18,6),
     notes       TEXT                           -- 'signal' / 'idle | luk-live,...' 
 );
 CREATE INDEX IF NOT EXISTS signals_ts_idx  ON signals (ts);
@@ -660,7 +664,7 @@ def _db_conn():
         print(f"[warn] signal-log DB connect failed ({e})")
         return None
 
-def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line, fg):
+def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line, fg, tf_emas=None):
     """Build the row(s) for one pair this scan (one per fired signal; a single idle row if none)."""
     now_utc = datetime.now(timezone.utc)
     _m = _myt(now_utc)
@@ -670,6 +674,10 @@ def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line
     if deriv_line:
         m = _re.search(r"funding\s*([+-]?[\d.]+)%", deriv_line)
         fund = float(m.group(1)) if m else None
+
+    tf_emas  = tf_emas or {}
+    e9_1h    = tf_emas.get("e9_1h");   e21_1h  = tf_emas.get("e21_1h")
+    e9_4h    = tf_emas.get("e9_4h");   e21_4h  = tf_emas.get("e21_4h")
 
     def sig_fields(sig):
         hdr, lines = sig
@@ -692,7 +700,7 @@ def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line
         for sig in signals:
             stype,side,entry,stop,tp,tf = sig_fields(sig)
             rows.append((now_utc,ts_my,pair,stype,side,entry,stop,tp,round(last_r,2),
-                         "Y" if above else "N",fund,fg_val,tf,"signal"))
+                         "Y" if above else "N",fund,fg_val,tf,e9_1h,e21_1h,e9_4h,e21_4h,"signal"))
     else:
         live=[]
         if luk:     live.append("luk-live")
@@ -700,7 +708,7 @@ def _log_rows(pair, price, last_r, above, luk, koz, ewc_res, signals, deriv_line
         if ewc_res: live.append("ew-fib-live")
         note = "idle"+((" | "+", ".join(live)) if live else "")
         rows.append((now_utc,ts_my,pair,"(none)",None,price,None,None,round(last_r,2),
-                     "Y" if above else "N",fund,fg_val,None,note))
+                     "Y" if above else "N",fund,fg_val,None,e9_1h,e21_1h,e9_4h,e21_4h,note))
     return rows
 
 def log_scan_rows(rows):
@@ -715,13 +723,17 @@ def log_scan_rows(rows):
                 cur.execute(_SIGNALS_DDL)       # idempotent table + index create
                 # one-time migration for tables created before ts_my existed:
                 cur.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS ts_my TEXT")
+                # one-time migration: EMA9/21 on 1h & 4h (idempotent; old rows stay NULL)
+                for _col in ("ema9_1h","ema21_1h","ema9_4h","ema21_4h"):
+                    cur.execute(f"ALTER TABLE signals ADD COLUMN IF NOT EXISTS {_col} NUMERIC(18,6)")
                 cur.execute("""UPDATE signals SET ts_my = to_char(ts AT TIME ZONE 'Asia/Kuala_Lumpur',
                                'DD/MM/YY HH12:MIAM') WHERE ts_my IS NULL""")   # backfill old rows (idempotent)
                 cur.executemany(
                     """INSERT INTO signals
                        (ts,ts_my,pair,signal_type,side,entry,stop_loss,take_profit,rsi_daily,
-                        above_ema200,funding_pct,fear_greed,timeframe,notes)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", rows)
+                        above_ema200,funding_pct,fear_greed,timeframe,
+                        ema9_1h,ema21_1h,ema9_4h,ema21_4h,notes)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", rows)
         return True
     except Exception as e:
         print(f"[warn] signal-log insert failed ({e})")
@@ -1159,10 +1171,22 @@ def main():
             print(f"[{'ok' if ok else 'FAIL'}] {pair}: {tag}")
             fired += 1
 
+        # ── EMA 9/21 on 1h & 4h for the signal-log (best-effort; None if fetch fails) ──
+        tf_emas = {}
+        for _tf in ("1h", "4h"):
+            try:
+                _df = fetch_ohlc_tf(pair, source, _tf)
+                if _df is not None and len(_df) >= 30:
+                    sfx = "1h" if _tf == "1h" else "4h"
+                    tf_emas["e9_" + sfx]  = round(float(ema(_df["close"], LUK_EMA_FAST).iloc[-1]), 6)
+                    tf_emas["e21_" + sfx] = round(float(ema(_df["close"], LUK_EMA_MID).iloc[-1]), 6)
+            except Exception as _e:
+                print(f"[warn] {pair}: {_tf} EMA fetch failed ({_e})")
+
         # ── SIGNAL LOG: append this pair's row(s) to the Postgres signals table ──
         try:
             log_scan_rows(_log_rows(pair, price, last_r, above, luk, koz, ewc_res,
-                                    signals, deriv_line, fg))
+                                    signals, deriv_line, fg, tf_emas))
         except Exception as _e:
             print(f"[warn] {pair}: signal-log write failed ({_e})")
 
