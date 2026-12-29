@@ -7,8 +7,10 @@ on:
     # schedule and less likely to be deprioritized; for multi-day swing holds even 2-4 scans/day catches
     # every signal with margin (cooldowns are 6h+, Luk/Koenz 24h). Runner burn also drops ~half:
     # ~1,390 min/month — comfortably inside the free 2,000-min allowance.
-    - cron: "0 * * * *"
+    - cron: "0 * * * *"        # kept as best-effort backup; GitHub's free-tier scheduler drops slots,
+                               # so the real cadence is driven by cron-job.org pinging repository_dispatch below.
   workflow_dispatch:           # lets you trigger a run manually from the Actions tab
+  repository_dispatch:         # external timer (cron-job.org) POSTs here hourly — never throttled
 
 permissions:
   contents: write        # needed to publish index.html -> gh-pages branch
@@ -22,6 +24,34 @@ jobs:
       cancel-in-progress: true   # skip a run if the previous is still going (avoid overlap)
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verify external ping + dedupe (skip if scanned < 40 min ago)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PING_KEY: ${{ secrets.GH_PING_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+          PAYLOAD_KEY: ${{ toJSON(github.event.client_payload.key) }}
+        run: |
+          # repository_dispatch must carry the shared secret (prevents randoms firing scans)
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            echo "[guard] event key: ${PAYLOAD_KEY:-<none>}"
+            if [ -n "$PING_KEY" ] && [ "$PAYLOAD_KEY" != "\"$PING_KEY\"" ]; then
+              echo "[guard] bad/missing ping key -> skipping"; exit 1
+            fi
+          fi
+          # idempotency: find last successful scan start; skip if < 40 min ago
+          LAST=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" \
+                 "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/scan.yml/runs?per_page=10&status=success" \
+                 | python3 -c 'import sys,json; r=json.loads(sys.stdin.read())["workflow_runs"]; print(r[0]["created_at"] if r else "")')
+          if [ -n "$LAST" ]; then
+            AGE=$(( ( $(date +%s) - $(date -d "$LAST" +%s) ) / 60 ))
+            echo "[guard] last successful scan ${AGE} min ago"
+            if [ "$AGE" -lt 40 ] && [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+              echo "[guard] fresh scan already logged -> skipping duplicate"; exit 1
+            fi
+          else
+            echo "[guard] no previous success found — proceeding"
+          fi
 
       - uses: actions/setup-python@v5
         with:
