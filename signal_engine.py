@@ -859,7 +859,19 @@ f'<div class="eblk"><span>1h EMA9</span><b>{_epx(r.get("ema9_1h"))}</b></div>'
                 f'<td>{r.get("fear_greed") or "—"}</td></tr>')
 
     cards = "".join(pair_card(latest[p]) for p in ["BTC-USD","ETH-USD","AVAX-USD","LINK-USD","XAU-USD"] if p in latest)
-    sigs  = "".join(sig_card(r) for r in sig_rows[:12]) or '<div class="dim" style="padding:8px">No signals logged yet — idle scans only.</div>'
+    _sc = [sig_card(r) for r in sig_rows[:12]]
+    if not _sc:
+        sigs = '<div class="dim" style="padding:8px">No signals logged yet — idle scans only.</div>'
+    else:
+        # newest card always visible; the rest collapse behind a dropdown (default open=false)
+        extra = len(_sc) - 1
+        if extra > 0:
+            sigs = _sc[0] + (
+                f'<details class="sigmore"><summary>▸ Show {extra} more signal'
+                f'{"" if extra==1 else "s"} ({len(sig_rows)} total)</summary>'
+                + "".join(_sc[1:]) + '</details>')
+        else:
+            sigs = _sc[0]
     logs  = "".join(log_row(r) for r in rows[:60])
 
     return f"""<!DOCTYPE html>
@@ -887,7 +899,12 @@ h2{{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);
 table{{width:100%;border-collapse:collapse;background:var(--panel);border-radius:10px;overflow:hidden;font-size:13px}}
 th,td{{padding:8px 9px;text-align:left;border-bottom:1px solid var(--line)}}th{{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}}
 tr.sigrow td{{background:#16241c}}.dim{{color:var(--dim)}}
-.twrap{{overflow-x:auto}}td.ema{{font-size:12px;white-space:nowrap}}
+.twrap{{overflow-x:auto}}
+.sigmore{{margin-top:8px}}
+.sigmore>summary{{list-style:none;cursor:pointer;padding:9px 12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;color:var(--dim);font-size:13px}}
+.sigmore>summary::-webkit-details-marker{{display:none}}
+.sigmore[open]>summary{{color:var(--tx)}}
+.sigmore>.sig{{margin-top:8px}}td.ema{{font-size:12px;white-space:nowrap}}
 footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
 </style></head><body>
 <h1>⚡ Trade Signals <small>updated {now_myt} MYT · Neon DB</small></h1>
