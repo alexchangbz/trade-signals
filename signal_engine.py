@@ -771,6 +771,72 @@ def _mcp_query(sql):
             return sc.get("rows") or _json.loads(j["content"][0]["text"])
     return []
 
+def _btc_spread_svg(pair="BTC-USD", W=780, H=230):
+    """Inline SVG histogram: BTC 1h EMA9−EMA21 spread over time (UTC axis).
+    Green/red bars from the zero line + amber monthly-average polyline. Scale is clamped to the
+    2nd/98th percentile so a few extreme spikes don't squash every bar into invisibility."""
+    try:
+        def _ema(s, n): return s.ewm(span=n, adjust=False).mean()
+        df = yf.download(pair, period="730d", interval="1h", progress=False)
+        close = df[("Close", pair)] if isinstance(df.columns, pd.MultiIndex) else df["Close"]
+        close = close.dropna()
+        START = pd.Timestamp("2026-01-01", tz="UTC")
+        c = close.loc[START:]
+        sp = (_ema(c, 9) - _ema(c, 21)).dropna()
+        if len(sp) < 5: return ""
+
+        idx = sp.index; vals = sp.values
+        tmin, tmax = idx.min().timestamp()*1000, idx.max().timestamp()*1000
+        lo, hi = np.percentile(vals, 2), np.percentile(vals, 98)
+        pad = (hi - lo) * 0.1; vmin, vmax = lo - pad, hi + pad
+
+        L, R, T, B = 46, 12, 26, 34; pw, ph = W-L-R, H-T-B
+        def _x(ms): return L + (ms-tmin)/(tmax-tmin)*pw
+        def _y(v):  return T + (vmax-v)/(vmax-vmin)*ph
+        zero_y = _y(0)
+
+        step = max(len(vals)//280, 1); xs, vs = idx[::step], vals[::step]
+        bw = max(pw/len(xs)*0.7, 1.4)
+        bars = []
+        for xi, v in zip(xs, vs):
+            bx = _x(xi.timestamp()*1000); col = "#2ecc71" if v >= 0 else "#ff5c5c"
+            vv = max(min(float(v), vmax), vmin)
+            top = min(_y(vv), zero_y); hgt = abs(_y(vv)-zero_y) or 0.8
+            bars.append(f'<rect x="{bx:.1f}" y="{top:.1f}" width="{bw:.1f}" height="{hgt:.1f}" fill="{col}" opacity="0.8"/>')
+
+        mon = sp.groupby(idx.to_period("M")).mean()
+        mpts = []
+        for p, v in mon.items():
+            mid = p.to_timestamp().replace(hour=12)
+            if tmin <= mid.timestamp()*1000 <= tmax:
+                mpts.append((_x(mid.timestamp()*1000), _y(float(np.clip(v, vmin, vmax)))))
+        poly = " ".join(f"{mx:.1f},{my:.1f}" for mx, my in mpts)
+
+        months = pd.period_range(idx.min().to_period("M"), idx.max().to_period("M"), freq="M")
+        vline = []
+        for p in months:
+            ms = p.to_timestamp().timestamp()*1000
+            if tmin <= ms <= tmax:
+                gx = _x(ms)
+                vline.append(f'<line x1="{gx:.1f}" y1="{T}" x2="{gx:.1f}" y2="{H-B}" stroke="#232a3d" stroke-width="0.6"/>')
+                vline.append(f'<text x="{gx+2:.1f}" y="{H-8}" fill="#6b7590" font-size="9">{p.strftime("%b")}</text>')
+
+        ax = [f'<line x1="{L}" y1="{zero_y:.1f}" x2="{W-R}" y2="{zero_y:.1f}" stroke="#6b7590" stroke-width="0.8"/>']
+        for v in [vmax, 0, vmin]:
+            ax.append(f'<text x="{L-4}" y="{_y(v)+3:.1f}" fill="#6b7590" font-size="9" text-anchor="end">{v:,.0f}</text>')
+
+        last = vals[-1]; reg = "bullish" if last >= 0 else "bearish"
+        return (f'<svg viewBox="0 0 {W} {H}" width="100%" preserveAspectRatio="xMidYMid meet" '
+                f'style="background:#131722;border:1px solid #232a3d;border-radius:10px;font-family:-apple-system,Segoe UI,sans-serif">'
+                f'<text x="{L}" y="16" fill="#d8dee9" font-size="12" font-weight="600">BTC · EMA9−EMA21 spread (UTC)</text>'
+                f'<text x="{W-R}" y="16" fill="{"#2ecc71" if last>=0 else "#ff5c5c"}" font-size="12" text-anchor="end" font-weight="600">{last:+,.0f} {reg}</text>'
+                + "".join(vline) + "".join(ax) + "".join(bars)
+                + f'<polyline points="{poly}" fill="none" stroke="#f0b90b" stroke-width="1.4" opacity="0.85"/>'
+                + '</svg>')
+    except Exception:
+        return ""
+
+
 def build_dashboard_html():
     """Query signals + latest scan state from Neon and render the dashboard page."""
     rows = _mcp_query(
@@ -873,6 +939,7 @@ f'<div class="eblk"><span>1h EMA9</span><b>{_epx(r.get("ema9_1h"))}</b></div>'
         else:
             sigs = _sc[0]
     logs  = "".join(log_row(r) for r in rows[:60])
+    spread_svg = _btc_spread_svg()
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -916,7 +983,7 @@ footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
 </div>
 <h2>Market snapshot — latest per pair</h2>
 <div class="grid">{cards}</div>
-<h2>Fired signals ({len(sig_rows)})</h2>{sigs}
+<h2>BTC momentum — EMA9 vs EMA21 spread (1h, UTC)</h2>{spread_svg}<p class="dim" style="font-size:11px;margin:6px 0 4px">Green = fast EMA above slow (bullish) · red = below (bearish) · amber line = monthly average</p><h2>Fired signals ({len(sig_rows)})</h2>{sigs}
 <h2>Full log (newest 60)</h2>
 <div class="twrap"><table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>E200</th><th>1h E9</th><th>1h E21</th><th>4h E9</th><th>4h E21</th><th>F&amp;G</th></tr>{logs}</table></div>
 <footer>alexchangbz/trade-signals · data from Neon (trade-signal) · refreshes every scan (~30 min)</footer>
