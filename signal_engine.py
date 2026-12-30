@@ -772,61 +772,114 @@ def _mcp_query(sql):
     return []
 
 def _btc_spread_svg(pair="BTC-USD"):
-    """Interactive single-day histogram: BTC 1h EMA9−EMA21 spread for any chosen day of Dec 2026.
-    Python embeds per-day hourly values as JSON; inline JS draws the SVG bars and redraws on date change."""
+    """Interactive histogram of BTC EMA9−EMA21 spread with two timeframes.
+      • 1h — one day, 24 hourly bars (slot h = hour h).
+      • 4h — four days from the 1st of a month, 24 four-hour bars (6 per day × 4 days).
+    Python embeds both datasets as JSON; JS switches timeframe + date and redraws."""
     try:
         def _ema(s, n): return s.ewm(span=n, adjust=False).mean()
         df = yf.download(pair, period="730d", interval="1h", progress=False)
         close = df[("Close", pair)] if isinstance(df.columns, pd.MultiIndex) else df["Close"]
         close = close.dropna()
-        WARM = pd.Timestamp("2026-11-26", tz="UTC")     # warm-up so EMA is valid from 1 Dec
-        c = close.loc[WARM:]
-        sp = (_ema(c, 9) - _ema(c, 21)).dropna()
 
-        dec = sp[sp.index.to_period("M") == pd.Period("2026-12", "M")]
-        by_day = {}
-        for ts, v in dec.items():
-            by_day.setdefault(ts.strftime("%Y-%m-%d"), []).append(round(float(v), 2))
-        if not by_day: return ""
+        # ── 1h dataset: per-day hourly spread for December 2026 (warm-up from late Nov) ──
+        WARM = pd.Timestamp("2026-11-26", tz="UTC")
+        c1 = close.loc[WARM:]
+        sp1 = (_ema(c1, 9) - _ema(c1, 21)).dropna()
+        dec1 = sp1[sp1.index.to_period("M") == pd.Period("2026-12", "M")]
+        data_1h = {}
+        for ts, v in dec1.items():
+            data_1h.setdefault(ts.strftime("%Y-%m-%d"), []).append(round(float(v), 2))
 
-        days = sorted(by_day)
+        # ── 4h dataset: resample to 4h buckets. Each selectable December day is a START that
+        #    opens a rolling 24-bar (96h = 4-day) window, e.g. pick "02 Dec" -> shows 02→05 Dec. ──
+        c4 = close.resample("4h").mean().dropna()
+        sp4 = (_ema(c4, 9) - _ema(c4, 21)).dropna()
+        data_4h = {}
+        # every day of December that has 4h data becomes a selectable window start
+        dec_days = sorted(sp4[sp4.index.to_period("M") == pd.Period("2026-12", "M")].index.normalize().unique())
+        for d in dec_days:
+            win = sp4.loc[d:].head(24)                          # 24 four-hour bars from this day's 00:00
+            if len(win):
+                data_4h[d.strftime("%Y-%m-%d")] = [round(float(v), 2) for v in win.values]
+
+        if not data_1h: return ""
+
         MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
-        opts = sorted(((d, f"{int(d.split('-')[2])} {MON[int(d.split('-')[1])-1]}") for d in days),
-                      key=lambda t: t[0], reverse=True)          # newest first
-        default = days[-1]                                        # latest day with data (today)
-        options_html = "\n".join(
-            f'<option value="{d}"{" selected" if d == default else ""}>{lab}</option>' for d, lab in opts)
+        def _label(d):                                            # "2026-12-30" -> "30 Dec"
+            y, m, dd = d.split("-"); return f"{int(dd)} {MON[int(m)-1]}"
+
+        days_1h = sorted(data_1h)
+        opts_1h = "\n".join(f'<option value="{d}"{" selected" if d == days_1h[-1] else ""}>{_label(d)}</option>' for d in days_1h)
+        keys_4h = sorted(data_4h)
+        opts_4h = "\n".join(f'<option value="{d}">{_label(d)}</option>' for d in keys_4h)
 
         widget = f"""<div class="spreadbox">
-  <div class="sbarrow"><span class="dim" style="font-size:12px">Date</span>
-    <select id="spdate" onchange="drawSpread()" class="dimsel">{options_html}</select></div>
-  <svg id="spreadsvg" viewBox="0 0 780 240" width="100%" preserveAspectRatio="xMidYMid meet"
-       style="background:#131722;border:1px solid #232a3d;border-radius:10px;font-family:-apple-system,Segoe UI,sans-serif"></svg>
+  <div class="sbarrow"><span class="dim" style="font-size:12px">Timeframe</span>
+    <select id="sptf" onchange="spTF()" class="dimsel">
+      <option value="1h" selected>1 hour (per day)</option>
+      <option value="4h">4 hour (4 days from month start)</option></select>
+    <span class="dim" style="font-size:12px;margin-left:8px">Date</span>
+    <select id="spdate" onchange="drawSpread()" class="dimsel"></select></div>
+  <svg id="spreadsvg" viewBox="0 0 780 340" width="100%" preserveAspectRatio="xMidYMid meet"
+       style="background:#131722;border:1px solid #232a3d;border-radius:10px;font-family:Roboto,-apple-system,Segoe UI,sans-serif"></svg>
 </div>"""
 
         js = """<script>
-const SP_DATA=__SPDATA__;
+const SP_1H=__SP1H__, SP_4H=__SP4H__;
+function spTF(){                                        // timeframe changed -> repopulate date list + redraw
+  const tf=document.getElementById('sptf').value, ds=document.getElementById('spdate');
+  let keys=(tf==='1h'?Object.keys(SP_1H):Object.keys(SP_4H)).sort();   // ascending
+  const MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const prev=ds.value;                                    // capture BEFORE rebuilding (innerHTML resets .value)
+  ds.innerHTML=keys.map(k=>`<option value="${k}">${k.slice(8,10)} ${MN[+k.slice(5,7)-1]}</option>`).join('');
+  ds.value = keys.includes(prev) ? prev : keys[keys.length-1];   // keep date across tf switch if valid
+  drawSpread();
+}
+function fmtTS(k,i,tf){                                 // human label for a bar: dd/mm hh:mm (UTC)
+  const y=+k.slice(0,4), mo=+k.slice(5,7)-1, d0=+k.slice(8,10);   // window start date
+  if(tf==='4h'){                                          // each bar = i*4 hours after the start midnight
+    const dt=new Date(Date.UTC(y,mo,d0)+i*4*3600000);             // add offset in ms -> real day/hour
+    return String(dt.getUTCDate()).padStart(2,'0')+'/'+String(dt.getUTCMonth()+1).padStart(2,'0')+' '+String(dt.getUTCHours()).padStart(2,'0')+':00';
+  }
+  const dt=new Date(Date.UTC(y,mo,d0)+i*3600000);                  // 1h bars: hour i of the start day
+  return String(dt.getUTCDate()).padStart(2,'0')+'/'+String(dt.getUTCMonth()+1).padStart(2,'0')+' '+String(dt.getUTCHours()).padStart(2,'0')+':00';
+}
 function drawSpread(){
-  const d=document.getElementById('spdate').value, vals=SP_DATA[d]||[];
-  const svg=document.getElementById('spreadsvg'), W=780,H=240,L=52,R=12,T=30,B=34,pw=W-L-R,ph=H-T-B;
-  if(!vals.length){svg.innerHTML='<text x="'+L+'" y="20" fill="#6b7590" font-size="12">No data for '+d+'</text>';return;}
+  const tf=document.getElementById('sptf').value, d=document.getElementById('spdate').value;
+  const vals=(tf==='1h'?SP_1H:SP_4H)[d]||[];
+  const svg=document.getElementById('spreadsvg'), W=780,H=340,L=52,R=12,T=28,B=92,pw=W-L-R,ph=H-T-B;
+  const NSLOTS=24, bw=pw/NSLOTS*0.86;
+  let s='<text x="'+L+'" y="16" fill="#d8dee9" font-size="12" font-weight="600">BTC \u00b7 EMA9\u2212EMA21 '+tf+' spread</text>';
+  if(vals.length){const last=vals[vals.length-1];
+    s+='<text x="'+(W-R)+'" y="16" fill="'+(last>=0?'#2ecc71':'#ff5c5c')+'" font-size="12" text-anchor="end" font-weight="600">'+last.toFixed(2)+(last>=0?' bullish':' bearish')+'</text>';}
+  else{svg.innerHTML=s+'<text x="'+L+'" y="24" fill="#6b7590" font-size="12">No data</text>';return;}
+
   let lo=Math.min.apply(null,vals),hi=Math.max.apply(null,vals); if(lo>0)lo=0; if(hi<0)hi=0;
-  const pad=(hi-lo)*0.1||1; lo-=pad; hi+=pad;
-  const y=v=>T+(hi-v)/(hi-lo)*ph, zy=y(0), bw=pw/vals.length*0.82;
-  let s='<text x="'+L+'" y="16" fill="#d8dee9" font-size="12" font-weight="600">BTC \u00b7 EMA9\u2212EMA21 hourly spread \u2014 '+d+'</text>';
-  const last=vals[vals.length-1];
-  s+='<text x="'+(W-R)+'" y="16" fill="'+(last>=0?'#2ecc71':'#ff5c5c')+'" font-size="12" text-anchor="end" font-weight="600">'+last.toFixed(1)+(last>=0?' bullish':' bearish')+'</text>';
-  vals.forEach((v,k)=>{const x=L+(k+0.5)/vals.length*pw, col=v>=0?'#2ecc71':'#ff5c5c';
+  const pad=(hi-lo)*0.12||1; lo-=pad; hi+=pad;
+  const y=v=>T+(hi-v)/(hi-lo)*ph, zy=y(0);
+
+  for(let h=0;h<NSLOTS;h++){
+    const x=L+(h+0.5)/NSLOTS*pw, v=vals[h];
+    if(v===undefined||v===null) continue;               // empty slot -> blank (fixed layout)
+    const col=v>=0?'#2ecc71':'#ff5c5c';
     const top=Math.min(y(v),zy), hgt=Math.abs(y(v)-zy)||0.8;
-    s+='<rect x="'+(x-bw/2).toFixed(1)+'" y="'+top.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+hgt.toFixed(1)+'" fill="'+col+'" opacity="0.85"/>';});
-  for(let h=0;h<24;h+=6){const x=L+(h+0.5)/vals.length*pw; if(x<=W-R) s+='<text x="'+x.toFixed(1)+'" y="'+(H-8)+'" fill="#6b7590" font-size="9">'+String(h).padStart(2,'0')+':00</text>';}
+    s+='<rect x="'+(x-bw/2).toFixed(1)+'" y="'+top.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+hgt.toFixed(1)+'" fill="'+col+'" opacity="0.9"/>';
+    const lx=x.toFixed(1), ly=(v>=0? top-3 : top+hgt+9);
+    s+='<text x="'+lx+'" y="'+ly.toFixed(1)+'" fill="#d8dee9" font-size="8" text-anchor="middle">'+v.toFixed(2)+'</text>';
+    // timestamp label under each bar — rotated -50°, pivot at top of a dedicated bottom band,
+    // anchored end so it fans up-left and stays INSIDE the viewBox (no clipping on narrow screens)
+    const ts=fmtTS(d,h,tf), ty=(T+ph)+22;   // just below plot area, inside H-B band
+    s+='<text x="'+lx+'" y="'+ty.toFixed(1)+'" fill="#8b93a8" font-size="9.5" text-anchor="end"'
+       +' transform="rotate(-50 '+lx+','+ty.toFixed(1)+')">'+ts+'</text>';
+  }
   s+='<line x1="'+L+'" y1="'+zy.toFixed(1)+'" x2="'+(W-R)+'" y2="'+zy.toFixed(1)+'" stroke="#6b7590" stroke-width="0.8"/>';
   svg.innerHTML=s;
 }
-drawSpread();
+spTF();   // initial populate (defaults to 1h) then drawSpread() inside
 </script>"""
 
-        js = js.replace("__SPDATA__", json.dumps(by_day))
+        js = js.replace("__SP1H__", json.dumps(data_1h)).replace("__SP4H__", json.dumps(data_4h))
         return widget + js
     except Exception:
         return ""
@@ -859,14 +912,13 @@ def build_dashboard_html():
         ecls = "g" if r.get("above_ema200")=="Y" else "r"
         fund = f"{float(r['funding_pct']):+.3f}%/8h" if r.get("funding_pct") is not None else "—"
 
-        def _epx(v):           # exact EMA price: 4dp under $10, 2dp < $1k, else whole
+        def _epx(v):           # EMA price — standardized $X.XX (2dp) for all pairs
             if v is None: return "—"
-            a = float(v)
-            return f"{a:,.4f}" if a < 10 else (f"{a:,.2f}" if a < 1000 else f"{a:,.0f}")
+            return f"${float(v):,.2f}"
         px   = float(r["entry"]) if r.get("entry") else 0
-        pxs  = f"{px:,.2f}" if px < 1000 else f"{px:,.0f}"
+        pxs  = f"${px:,.2f}"
         return (f'<div class="card"><div class="cpair">{_h.escape(r["pair"].replace("-USD",""))}</div>'
-                f'<div class="cpx">${pxs}</div>'
+                f'<div class="cpx">{pxs}</div>'
                 f'<div class="crow">RSI <b class="{cls}">{rsi:.1f}</b></div>'
                 f'<div class="crow {ecls}">{ema}</div>'
 f'<div class="eblk"><span>1h EMA9</span><b>{_epx(r.get("ema9_1h"))}</b></div>'
@@ -885,8 +937,8 @@ f'<div class="eblk"><span>1h EMA9</span><b>{_epx(r.get("ema9_1h"))}</b></div>'
             risk=abs(e-s); rew=abs(t-e)
             tpct=f"{rew/risk:.1f}R" if risk else ""
         except Exception: pass
-        def px(x): 
-            v=float(x); return f"${v:,.2f}" if v<1000 else f"${v:,.0f}"
+        def px(x):
+            return f"${float(x):,.2f}"
         return (f'<div class="sig {sc}"><div class="sh"><b>{_h.escape(r["pair"])}</b> '
                 f'<span class="badge">{side or "SIGNAL"}</span>'
                 f'<span class="dim"> {_h.escape(r["ts_my"] or "")}</span></div>'
@@ -901,12 +953,11 @@ f'<div class="eblk"><span>1h EMA9</span><b>{_epx(r.get("ema9_1h"))}</b></div>'
         typ = _h.escape(r.get("signal_type") or "—")
         side= r.get("side") or "—"
         e   = float(r["entry"]) if r.get("entry") else 0
-        es  = (f"{e:,.2f}" if e<1000 else f"{e:,.0f}") if e else "—"
+        es  = f"${e:,.2f}" if e else "—"
         rsiv= f'{float(r["rsi_daily"]):.1f}' if r.get("rsi_daily") is not None else "—"
-        def _epx_t(v):         # compact price for table cells (4dp <$10, 2dp <$1k)
+        def _epx_t(v):         # table-cell price — standardized $X.XX (2dp)
             if v is None: return "—"
-            a = float(v)
-            return f"{a:,.3f}" if a < 10 else (f"{a:,.2f}" if a < 1000 else f"{a:,.0f}")
+            return f"${float(v):,.2f}"
         emacells = "".join(
             f'<td class="ema">{_epx_t(r.get(k))}</td>' for k in ("ema9_1h","ema21_1h","ema9_4h","ema21_4h"))
         return (f'<tr{cls}><td class="dim">{_h.escape(r["ts_my"] or "")}</td>'
@@ -937,10 +988,13 @@ f'<div class="eblk"><span>1h EMA9</span><b>{_epx(r.get("ema9_1h"))}</b></div>'
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700&display=swap" rel="stylesheet">
 <title>Trade Signals — Neon Dashboard</title>
 <style>
 :root{{--bg:#0b0e14;--panel:#131722;--line:#232a3d;--tx:#d8dee9;--dim:#6b7590;--g:#2ecc71;--r:#ff5c5c;--a:#f0b90b}}
-*{{box-sizing:border-box;margin:0}}body{{background:var(--bg);color:var(--tx);font:14px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;padding:16px;max-width:820px;margin:auto}}
+*{{box-sizing:border-box;margin:0}}body{{background:var(--bg);color:var(--tx);font:14px/1.45 Roboto,-apple-system,Segoe UI,sans-serif;padding:16px;max-width:820px;margin:auto}}
 h1{{font-size:19px;display:flex;justify-content:space-between;align-items:baseline}}h1 small{{color:var(--dim);font-weight:400;font-size:12px}}
 .top{{display:flex;gap:10px;margin:14px 0}}.stat{{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}}
 .stat b{{font-size:20px;display:block}}.stat span{{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}}
