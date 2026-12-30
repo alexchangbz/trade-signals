@@ -2,9 +2,9 @@ name: Morning Market Briefing (daily)
 
 on:
   schedule:
-    # TEST for scheduler reliability: 16:00 MYT == 08:00 UTC. Using :43 past (odd minute) to dodge
-    # GitHub's round-minute throttling; if it fires near here, the schedule engine is alive.
-    - cron: "43 8 * * *"
+    # TEST for scheduler reliability: target ~16:05 MYT == 08:05 UTC. Just past the top-of-hour so we
+    # test whether GitHub honors a slot near :00 (where its throttling is worst) without landing ON it.
+    - cron: "5 8 * * *"
   workflow_dispatch:            # manual trigger from the Actions tab
 
 permissions:
