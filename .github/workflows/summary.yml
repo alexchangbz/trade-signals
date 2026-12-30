@@ -2,9 +2,9 @@ name: Morning Market Briefing (daily)
 
 on:
   schedule:
-    # 00:17 UTC == 08:17 MYT (Malaysia, UTC+8, no DST). Off the :00/:30 window on purpose — GitHub's
-    # scheduler delays jobs landing on round minutes under load; an odd minute fires more reliably.
-    - cron: "17 0 * * *"
+    # TEST for scheduler reliability: 16:00 MYT == 08:00 UTC. Using :43 past (odd minute) to dodge
+    # GitHub's round-minute throttling; if it fires near here, the schedule engine is alive.
+    - cron: "43 8 * * *"
   workflow_dispatch:            # manual trigger from the Actions tab
 
 permissions:
