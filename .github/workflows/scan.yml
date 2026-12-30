@@ -81,11 +81,16 @@ jobs:
           git config user.email "signal-bot@users.noreply.github.com"
           # orphan branch holding only index.html — no history bloat on master
           cp index.html /tmp/index.html
+          # jwks.json lives on gh-pages (public key Neon fetches to verify dashboard JWTs).
+          # Fetch the current one so this force-push doesn't wipe it, then re-add alongside index.html.
           mkdir -p /tmp/ghpages && cd /tmp/ghpages
           git init -b gh-pages -q
           git remote add origin "https://x-access-token:${DASH_TOKEN}@github.com/${{ github.repository }}.git"
           cp /tmp/index.html index.html
-          git add index.html
+          # preserve jwks.json across the force-push (pull it from the existing gh-pages branch)
+          git fetch --depth 1 origin gh-pages -q || true
+          git checkout origin/gh-pages -- jwks.json 2>/dev/null && echo "[dash] preserved jwks.json" || { cp "$GITHUB_WORKSPACE/jwks.json" ./jwks.json 2>/dev/null || curl -sf "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/jwks.json" -o jwks.json && echo "[dash] fetched jwks.json from live site"; }
+          git add index.html jwks.json
           git commit -m "dashboard: $(date -u +'%Y-%m-%d %H:%M UTC')" -q || exit 0
           git push -f origin gh-pages -q && echo "[dash] published -> github.io"
 
