@@ -88,3 +88,18 @@ jobs:
           git add index.html
           git commit -m "dashboard: $(date -u +'%Y-%m-%d %H:%M UTC')" -q || exit 0
           git push -f origin gh-pages -q && echo "[dash] published -> github.io"
+
+
+      - name: Keep-alive — self-dispatch next scan (chain reaction)
+        # GitHub's free-tier scheduler drops ~80% of hourly slots. Every successful run pings
+        # repository_dispatch so the NEXT scan starts automatically — no external service needed.
+        # The guard step dedupes if both fire within 40 min, so duplicates are harmless.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PING_KEY: ${{ secrets.GH_PING_KEY }}
+        run: |
+          curl -sf -X POST \
+               -H "Accept: application/vnd.github+json" \
+               -H "Authorization: Bearer $GH_TOKEN" \
+               "https://api.github.com/repos/$GITHUB_REPOSITORY/dispatches" \
+               -d '{"event_type":"ping","client_payload":{"key":"'"$PING_KEY"'"}}'             && echo "[keepalive] next scan dispatched ✓"             || echo "[keepalive] dispatch failed (schedule or manual will catch up)"
