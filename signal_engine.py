@@ -771,61 +771,63 @@ def _mcp_query(sql):
             return sc.get("rows") or _json.loads(j["content"][0]["text"])
     return []
 
-def _btc_spread_svg(pair="BTC-USD", W=780, H=230):
-    """Inline SVG histogram: BTC 1h EMA9−EMA21 spread aggregated to a DAILY bar per day of 2026.
-    Each bar = that calendar day's mean hourly (EMA9−EMA21) value; green above zero, red below.
-    Scale is clamped to the 2nd/98th percentile so outlier days don't squash the rest."""
+def _btc_spread_svg(pair="BTC-USD"):
+    """Interactive single-day histogram: BTC 1h EMA9−EMA21 spread for any chosen day of Dec 2026.
+    Python embeds per-day hourly values as JSON; inline JS draws the SVG bars and redraws on date change."""
     try:
         def _ema(s, n): return s.ewm(span=n, adjust=False).mean()
         df = yf.download(pair, period="730d", interval="1h", progress=False)
         close = df[("Close", pair)] if isinstance(df.columns, pd.MultiIndex) else df["Close"]
         close = close.dropna()
-        START = pd.Timestamp("2026-01-01", tz="UTC")
-        c = close.loc[START:]
+        WARM = pd.Timestamp("2026-11-26", tz="UTC")     # warm-up so EMA is valid from 1 Dec
+        c = close.loc[WARM:]
         sp = (_ema(c, 9) - _ema(c, 21)).dropna()
-        if len(sp) < 5: return ""
 
-        # aggregate hourly spread -> one value per UTC calendar day (mean of that day's hours)
-        daily = sp.groupby(sp.index.to_period("D")).mean().dropna()
-        days = list(daily.index)                       # PeriodIndex of months-days
-        vals = daily.values
-        tmin, tmax = 0.0, float(len(days))             # x-axis in day-index units
+        dec = sp[sp.index.to_period("M") == pd.Period("2026-12", "M")]
+        by_day = {}
+        for ts, v in dec.items():
+            by_day.setdefault(ts.strftime("%Y-%m-%d"), []).append(round(float(v), 2))
+        if not by_day: return ""
 
-        lo, hi = np.percentile(vals, 2), np.percentile(vals, 98)
-        pad = (hi - lo) * 0.1; vmin, vmax = lo - pad, hi + pad
+        days = sorted(by_day)
+        MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+        opts = sorted(((d, f"{int(d.split('-')[2])} {MON[int(d.split('-')[1])-1]}") for d in days),
+                      key=lambda t: t[0], reverse=True)          # newest first
+        default = days[-1]                                        # latest day with data (today)
+        options_html = "\n".join(
+            f'<option value="{d}"{" selected" if d == default else ""}>{lab}</option>' for d, lab in opts)
 
-        L, R, T, B = 46, 12, 30, 34; pw, ph = W-L-R, H-T-B
-        def _x(i): return L + (i+0.5)/len(days)*pw     # center of each day slot
-        def _y(v): return T + (vmax-v)/(vmax-vmin)*ph
-        zero_y = _y(0)
+        widget = f"""<div class="spreadbox">
+  <div class="sbarrow"><span class="dim" style="font-size:12px">Date</span>
+    <select id="spdate" onchange="drawSpread()" class="dimsel">{options_html}</select></div>
+  <svg id="spreadsvg" viewBox="0 0 780 240" width="100%" preserveAspectRatio="xMidYMid meet"
+       style="background:#131722;border:1px solid #232a3d;border-radius:10px;font-family:-apple-system,Segoe UI,sans-serif"></svg>
+</div>"""
 
-        bw = pw/len(days)*0.82
-        bars = []
-        for k, v in enumerate(vals):
-            col = "#2ecc71" if v >= 0 else "#ff5c5c"
-            vv = max(min(float(v), vmax), vmin)
-            top = min(_y(vv), zero_y); hgt = abs(_y(vv)-zero_y) or 0.8
-            bars.append(f'<rect x="{_x(k)-bw/2:.1f}" y="{top:.1f}" width="{bw:.1f}" height="{hgt:.1f}" fill="{col}" opacity="0.85"/>')
+        js = """<script>
+const SP_DATA=__SPDATA__;
+function drawSpread(){
+  const d=document.getElementById('spdate').value, vals=SP_DATA[d]||[];
+  const svg=document.getElementById('spreadsvg'), W=780,H=240,L=52,R=12,T=30,B=34,pw=W-L-R,ph=H-T-B;
+  if(!vals.length){svg.innerHTML='<text x="'+L+'" y="20" fill="#6b7590" font-size="12">No data for '+d+'</text>';return;}
+  let lo=Math.min.apply(null,vals),hi=Math.max.apply(null,vals); if(lo>0)lo=0; if(hi<0)hi=0;
+  const pad=(hi-lo)*0.1||1; lo-=pad; hi+=pad;
+  const y=v=>T+(hi-v)/(hi-lo)*ph, zy=y(0), bw=pw/vals.length*0.82;
+  let s='<text x="'+L+'" y="16" fill="#d8dee9" font-size="12" font-weight="600">BTC \u00b7 EMA9\u2212EMA21 hourly spread \u2014 '+d+'</text>';
+  const last=vals[vals.length-1];
+  s+='<text x="'+(W-R)+'" y="16" fill="'+(last>=0?'#2ecc71':'#ff5c5c')+'" font-size="12" text-anchor="end" font-weight="600">'+last.toFixed(1)+(last>=0?' bullish':' bearish')+'</text>';
+  vals.forEach((v,k)=>{const x=L+(k+0.5)/vals.length*pw, col=v>=0?'#2ecc71':'#ff5c5c';
+    const top=Math.min(y(v),zy), hgt=Math.abs(y(v)-zy)||0.8;
+    s+='<rect x="'+(x-bw/2).toFixed(1)+'" y="'+top.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+hgt.toFixed(1)+'" fill="'+col+'" opacity="0.85"/>';});
+  for(let h=0;h<24;h+=6){const x=L+(h+0.5)/vals.length*pw; if(x<=W-R) s+='<text x="'+x.toFixed(1)+'" y="'+(H-8)+'" fill="#6b7590" font-size="9">'+String(h).padStart(2,'0')+':00</text>';}
+  s+='<line x1="'+L+'" y1="'+zy.toFixed(1)+'" x2="'+(W-R)+'" y2="'+zy.toFixed(1)+'" stroke="#6b7590" stroke-width="0.8"/>';
+  svg.innerHTML=s;
+}
+drawSpread();
+</script>"""
 
-        # month gridlines + labels at the first day of each month
-        vline = []
-        for k, p in enumerate(days):
-            if p.day == 1:                              # first day of a month -> label it
-                gx = _x(k)
-                vline.append(f'<line x1="{gx:.1f}" y1="{T}" x2="{gx:.1f}" y2="{H-B}" stroke="#232a3d" stroke-width="0.6"/>')
-                vline.append(f'<text x="{gx+2:.1f}" y="{H-8}" fill="#6b7590" font-size="9">{p.strftime("%b")}</text>')
-
-        ax = [f'<line x1="{L}" y1="{zero_y:.1f}" x2="{W-R}" y2="{zero_y:.1f}" stroke="#6b7590" stroke-width="0.8"/>']
-        for v in [vmax, 0, vmin]:
-            ax.append(f'<text x="{L-4}" y="{_y(v)+3:.1f}" fill="#6b7590" font-size="9" text-anchor="end">{v:,.0f}</text>')
-
-        last = float(vals[-1]); reg = "bullish" if last >= 0 else "bearish"
-        return (f'<svg viewBox="0 0 {W} {H}" width="100%" preserveAspectRatio="xMidYMid meet" '
-                f'style="background:#131722;border:1px solid #232a3d;border-radius:10px;font-family:-apple-system,Segoe UI,sans-serif">'
-                f'<text x="{L}" y="16" fill="#d8dee9" font-size="12" font-weight="600">BTC · daily EMA9−EMA21 spread (UTC)</text>'
-                f'<text x="{W-R}" y="16" fill="{"#2ecc71" if last>=0 else "#ff5c5c"}" font-size="12" text-anchor="end" font-weight="600">{last:+,.0f} {reg}</text>'
-                + "".join(vline) + "".join(ax) + "".join(bars)
-                + '</svg>')
+        js = js.replace("__SPDATA__", json.dumps(by_day))
+        return widget + js
     except Exception:
         return ""
 def build_dashboard_html():
@@ -962,7 +964,10 @@ tr.sigrow td{{background:#16241c}}.dim{{color:var(--dim)}}
 .sigmore>summary{{list-style:none;cursor:pointer;padding:9px 12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;color:var(--dim);font-size:13px}}
 .sigmore>summary::-webkit-details-marker{{display:none}}
 .sigmore[open]>summary{{color:var(--tx)}}
-.sigmore>.sig{{margin-top:8px}}td.ema{{font-size:12px;white-space:nowrap}}
+.sigmore>.sig{{margin-top:8px}}
+.spreadbox{{margin:4px 0}}
+.dimsel{{background:#131722;color:#d8dee9;border:1px solid #232a3d;border-radius:8px;padding:5px 10px;font-size:13px;margin-left:6px}}
+.sbarrow{{display:flex;align-items:center;gap:8px;margin-bottom:8px}}td.ema{{font-size:12px;white-space:nowrap}}
 footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
 </style></head><body>
 <h1>⚡ Trade Signals <small>updated {now_myt} MYT · Neon DB</small></h1>
@@ -974,7 +979,7 @@ footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
 </div>
 <h2>Market snapshot — latest per pair</h2>
 <div class="grid">{cards}</div>
-<h2>BTC momentum — EMA9 vs EMA21 spread (1h, UTC)</h2>{spread_svg}<p class="dim" style="font-size:11px;margin:6px 0 4px">Green = fast EMA above slow (bullish) · red = below (bearish) · amber line = monthly average</p><h2>Fired signals ({len(sig_rows)})</h2>{sigs}
+<h2>BTC momentum — EMA9 vs EMA21 hourly spread (UTC)</h2>{spread_svg}<p class="dim" style="font-size:11px;margin:6px 0 4px">Pick a date to see that day's hourly EMA9−EMA21 difference · green = bullish, red = bearish</p><h2>Fired signals ({len(sig_rows)})</h2>{sigs}
 <h2>Full log (newest 60)</h2>
 <div class="twrap"><table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>E200</th><th>1h E9</th><th>1h E21</th><th>4h E9</th><th>4h E21</th><th>F&amp;G</th></tr>{logs}</table></div>
 <footer>alexchangbz/trade-signals · data from Neon (trade-signal) · refreshes every scan (~30 min)</footer>
