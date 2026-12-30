@@ -772,9 +772,9 @@ def _mcp_query(sql):
     return []
 
 def _btc_spread_svg(pair="BTC-USD", W=780, H=230):
-    """Inline SVG histogram: BTC 1h EMA9−EMA21 spread over time (UTC axis).
-    Green/red bars from the zero line + amber monthly-average polyline. Scale is clamped to the
-    2nd/98th percentile so a few extreme spikes don't squash every bar into invisibility."""
+    """Inline SVG histogram: BTC 1h EMA9−EMA21 spread aggregated to a DAILY bar per day of 2026.
+    Each bar = that calendar day's mean hourly (EMA9−EMA21) value; green above zero, red below.
+    Scale is clamped to the 2nd/98th percentile so outlier days don't squash the rest."""
     try:
         def _ema(s, n): return s.ewm(span=n, adjust=False).mean()
         df = yf.download(pair, period="730d", interval="1h", progress=False)
@@ -785,39 +785,33 @@ def _btc_spread_svg(pair="BTC-USD", W=780, H=230):
         sp = (_ema(c, 9) - _ema(c, 21)).dropna()
         if len(sp) < 5: return ""
 
-        idx = sp.index; vals = sp.values
-        tmin, tmax = idx.min().timestamp()*1000, idx.max().timestamp()*1000
+        # aggregate hourly spread -> one value per UTC calendar day (mean of that day's hours)
+        daily = sp.groupby(sp.index.to_period("D")).mean().dropna()
+        days = list(daily.index)                       # PeriodIndex of months-days
+        vals = daily.values
+        tmin, tmax = 0.0, float(len(days))             # x-axis in day-index units
+
         lo, hi = np.percentile(vals, 2), np.percentile(vals, 98)
         pad = (hi - lo) * 0.1; vmin, vmax = lo - pad, hi + pad
 
-        L, R, T, B = 46, 12, 26, 34; pw, ph = W-L-R, H-T-B
-        def _x(ms): return L + (ms-tmin)/(tmax-tmin)*pw
-        def _y(v):  return T + (vmax-v)/(vmax-vmin)*ph
+        L, R, T, B = 46, 12, 30, 34; pw, ph = W-L-R, H-T-B
+        def _x(i): return L + (i+0.5)/len(days)*pw     # center of each day slot
+        def _y(v): return T + (vmax-v)/(vmax-vmin)*ph
         zero_y = _y(0)
 
-        step = max(len(vals)//280, 1); xs, vs = idx[::step], vals[::step]
-        bw = max(pw/len(xs)*0.7, 1.4)
+        bw = pw/len(days)*0.82
         bars = []
-        for xi, v in zip(xs, vs):
-            bx = _x(xi.timestamp()*1000); col = "#2ecc71" if v >= 0 else "#ff5c5c"
+        for k, v in enumerate(vals):
+            col = "#2ecc71" if v >= 0 else "#ff5c5c"
             vv = max(min(float(v), vmax), vmin)
             top = min(_y(vv), zero_y); hgt = abs(_y(vv)-zero_y) or 0.8
-            bars.append(f'<rect x="{bx:.1f}" y="{top:.1f}" width="{bw:.1f}" height="{hgt:.1f}" fill="{col}" opacity="0.8"/>')
+            bars.append(f'<rect x="{_x(k)-bw/2:.1f}" y="{top:.1f}" width="{bw:.1f}" height="{hgt:.1f}" fill="{col}" opacity="0.85"/>')
 
-        mon = sp.groupby(idx.to_period("M")).mean()
-        mpts = []
-        for p, v in mon.items():
-            mid = p.to_timestamp().replace(hour=12)
-            if tmin <= mid.timestamp()*1000 <= tmax:
-                mpts.append((_x(mid.timestamp()*1000), _y(float(np.clip(v, vmin, vmax)))))
-        poly = " ".join(f"{mx:.1f},{my:.1f}" for mx, my in mpts)
-
-        months = pd.period_range(idx.min().to_period("M"), idx.max().to_period("M"), freq="M")
+        # month gridlines + labels at the first day of each month
         vline = []
-        for p in months:
-            ms = p.to_timestamp().timestamp()*1000
-            if tmin <= ms <= tmax:
-                gx = _x(ms)
+        for k, p in enumerate(days):
+            if p.day == 1:                              # first day of a month -> label it
+                gx = _x(k)
                 vline.append(f'<line x1="{gx:.1f}" y1="{T}" x2="{gx:.1f}" y2="{H-B}" stroke="#232a3d" stroke-width="0.6"/>')
                 vline.append(f'<text x="{gx+2:.1f}" y="{H-8}" fill="#6b7590" font-size="9">{p.strftime("%b")}</text>')
 
@@ -825,18 +819,15 @@ def _btc_spread_svg(pair="BTC-USD", W=780, H=230):
         for v in [vmax, 0, vmin]:
             ax.append(f'<text x="{L-4}" y="{_y(v)+3:.1f}" fill="#6b7590" font-size="9" text-anchor="end">{v:,.0f}</text>')
 
-        last = vals[-1]; reg = "bullish" if last >= 0 else "bearish"
+        last = float(vals[-1]); reg = "bullish" if last >= 0 else "bearish"
         return (f'<svg viewBox="0 0 {W} {H}" width="100%" preserveAspectRatio="xMidYMid meet" '
                 f'style="background:#131722;border:1px solid #232a3d;border-radius:10px;font-family:-apple-system,Segoe UI,sans-serif">'
-                f'<text x="{L}" y="16" fill="#d8dee9" font-size="12" font-weight="600">BTC · EMA9−EMA21 spread (UTC)</text>'
+                f'<text x="{L}" y="16" fill="#d8dee9" font-size="12" font-weight="600">BTC · daily EMA9−EMA21 spread (UTC)</text>'
                 f'<text x="{W-R}" y="16" fill="{"#2ecc71" if last>=0 else "#ff5c5c"}" font-size="12" text-anchor="end" font-weight="600">{last:+,.0f} {reg}</text>'
                 + "".join(vline) + "".join(ax) + "".join(bars)
-                + f'<polyline points="{poly}" fill="none" stroke="#f0b90b" stroke-width="1.4" opacity="0.85"/>'
                 + '</svg>')
     except Exception:
         return ""
-
-
 def build_dashboard_html():
     """Query signals + latest scan state from Neon and render the dashboard page."""
     rows = _mcp_query(
