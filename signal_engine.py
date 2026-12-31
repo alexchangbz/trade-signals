@@ -773,35 +773,56 @@ def _mcp_query(sql):
 
 def _btc_spread_svg(pair="BTC-USD"):
     """Interactive histogram of BTC EMA9−EMA21 spread with two timeframes.
-      • 1h — one day, 24 hourly bars (slot h = hour h).
-      • 4h — four days from the 1st of a month, 24 four-hour bars (6 per day × 4 days).
-    Python embeds both datasets as JSON; JS switches timeframe + date and redraws."""
+      • 1h — one day, up to 24 hourly bars (slot h = hour h).
+      • 4h — rolling 24-bar (4-day) window from a selectable start day.
+
+    The displayed month auto-advances: it's the most recent calendar month that has data,
+    NOT a hardcoded constant, so the chart stays current forever. Bars default-select to the
+    latest COMPLETE day. Python embeds both datasets as JSON; JS switches timeframe + date and
+    redraws. Values/EMA9/EMA21/datetime show in a mouse-following tooltip on hover (no static labels)."""
     try:
         def _ema(s, n): return s.ewm(span=n, adjust=False).mean()
         df = yf.download(pair, period="730d", interval="1h", progress=False)
         close = df[("Close", pair)] if isinstance(df.columns, pd.MultiIndex) else df["Close"]
         close = close.dropna()
 
-        # ── 1h dataset: per-day hourly spread for December 2026 (warm-up from late Nov) ──
-        WARM = pd.Timestamp("2026-11-26", tz="UTC")
-        c1 = close.loc[WARM:]
-        sp1 = (_ema(c1, 9) - _ema(c1, 21)).dropna()
-        dec1 = sp1[sp1.index.to_period("M") == pd.Period("2026-12", "M")]
-        data_1h = {}
-        for ts, v in dec1.items():
-            data_1h.setdefault(ts.strftime("%Y-%m-%d"), []).append(round(float(v), 2))
+        # ── 1h dataset: per-day hourly spread. Warm up EMAs from ~35 days before the latest bar,
+        #    then keep every day of the most recent month that has data (auto-advances). ──
+        last_ts   = close.index.max()
+        WARM      = (last_ts - pd.Timedelta(days=40)).tz_convert("UTC") if getattr(last_ts.tzinfo,"utcoffset",None) else last_ts - pd.Timedelta(days=40)
+        c1        = close.loc[WARM:]
+        sp1       = (_ema(c1, 9) - _ema(c1, 21)).dropna()
+        e9_1      = _ema(c1, 9); e21_1 = _ema(c1, 21)
 
-        # ── 4h dataset: resample to 4h buckets. Each selectable December day is a START that
-        #    opens a rolling 24-bar (96h = 4-day) window, e.g. pick "02 Dec" -> shows 02→05 Dec. ──
-        c4 = close.resample("4h").mean().dropna()
-        sp4 = (_ema(c4, 9) - _ema(c4, 21)).dropna()
+        # most recent month present in the spread series (not hardcoded to a fixed period)
+        months    = sorted(set(sp1.index.to_period("M")))
+        cur_month = months[-1] if months else pd.Period(last_ts.strftime("%Y-%m"), "M")
+        data_1h   = {}
+        for ts in sp1[sp1.index.to_period("M") == cur_month].index:
+            day = ts.strftime("%Y-%m-%d")
+            i9  = e9_1.get(ts); i21 = e21_1.get(ts)
+            data_1h.setdefault(day, []).append({
+                "v":   round(float(sp1[ts]), 3),
+                "e9":  round(float(i9), 3)  if pd.notna(i9)  else None,
+                "e21": round(float(i21), 3) if pd.notna(i21) else None})
+
+        # ── 4h dataset: resample to 4h buckets. Each selectable day is a START opening a rolling
+        #    24-bar (96h = 4-day) window, e.g. pick "02" -> shows 02→05 of that month. ──
+        c4   = close.resample("4h").mean().dropna()
+        sp4  = (_ema(c4, 9) - _ema(c4, 21)).dropna()
+        e9_4 = _ema(c4, 9); e21_4 = _ema(c4, 21)
         data_4h = {}
-        # every day of December that has 4h data becomes a selectable window start
-        dec_days = sorted(sp4[sp4.index.to_period("M") == pd.Period("2026-12", "M")].index.normalize().unique())
-        for d in dec_days:
+        m_days = sorted(sp4[sp4.index.to_period("M") == cur_month].index.normalize().unique())
+        for d in m_days:
             win = sp4.loc[d:].head(24)                          # 24 four-hour bars from this day's 00:00
             if len(win):
-                data_4h[d.strftime("%Y-%m-%d")] = [round(float(v), 2) for v in win.values]
+                rows = []
+                for ts in win.index:
+                    i9 = e9_4.get(ts); i21 = e21_4.get(ts)
+                    rows.append({"v":   round(float(sp4[ts]), 3),
+                                 "e9":  round(float(i9), 3)  if pd.notna(i9)  else None,
+                                 "e21": round(float(i21), 3) if pd.notna(i21) else None})
+                data_4h[d.strftime("%Y-%m-%d")] = rows
 
         if not data_1h: return ""
 
@@ -809,10 +830,16 @@ def _btc_spread_svg(pair="BTC-USD"):
         def _label(d):                                            # "2026-12-30" -> "30 Dec"
             y, m, dd = d.split("-"); return f"{int(dd)} {MON[int(m)-1]}"
 
-        days_1h = sorted(data_1h)
-        opts_1h = "\n".join(f'<option value="{d}"{" selected" if d == days_1h[-1] else ""}>{_label(d)}</option>' for d in days_1h)
-        keys_4h = sorted(data_4h)
-        opts_4h = "\n".join(f'<option value="{d}">{_label(d)}</option>' for d in keys_4h)
+        days_1h  = sorted(data_1h)
+        keys_4h  = sorted(data_4h)
+        # default-select the latest COMPLETE day (24 hourly bars); fall back to last available.
+        complete_1h = [d for d in days_1h if len(data_1h[d]) >= 24]
+        def_1h = (complete_1h or days_1h)[-1]
+        opts_1h = "\n".join(f'<option value="{d}"{" selected" if d == def_1h else ""}>{_label(d)}</option>' for d in days_1h)
+        # 4h defaults to the latest day whose window is full (24 bars); fall back to last.
+        complete_4h = [d for d in keys_4h if len(data_4h[d]) >= 24]
+        def_4h = (complete_4h or keys_4h)[-1]
+        opts_4h = "\n".join(f'<option value="{d}"{" selected" if d == def_4h else ""}>{_label(d)}</option>' for d in keys_4h)
 
         widget = f"""<div class="spreadbox">
   <div class="sbarrow"><span class="dim" style="font-size:12px">Timeframe</span>
@@ -823,17 +850,22 @@ def _btc_spread_svg(pair="BTC-USD"):
     <select id="spdate" onchange="drawSpread()" class="dimsel"></select></div>
   <svg id="spreadsvg" viewBox="0 0 780 340" width="100%" preserveAspectRatio="xMidYMid meet"
        style="background:#131722;border:1px solid #232a3d;border-radius:10px;font-family:Roboto,-apple-system,Segoe UI,sans-serif"></svg>
+  <div id="sptip" style="position:fixed;z-index:99;pointer-events:none;display:none;background:#1b2233;
+       border:1px solid #2f3a54;border-radius:8px;padding:7px 10px;font-size:12px;line-height:1.5;color:#d8dee9;
+       box-shadow:0 4px 16px rgba(0,0,0,.45);font-family:Roboto,-apple-system,Segoe UI,sans-serif"></div>
 </div>"""
 
         js = """<script>
-const SP_1H=__SP1H__, SP_4H=__SP4H__;
+const SP_1H=__SP1H__, SP_4H=__SP4H__, SP_DEF=__SPDEF__;   // SP_DEF: last COMPLETE day per tf (no empty slots on load)
 function spTF(){                                        // timeframe changed -> repopulate date list + redraw
   const tf=document.getElementById('sptf').value, ds=document.getElementById('spdate');
   let keys=(tf==='1h'?Object.keys(SP_1H):Object.keys(SP_4H)).sort();   // ascending
   const MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const prev=ds.value;                                    // capture BEFORE rebuilding (innerHTML resets .value)
   ds.innerHTML=keys.map(k=>`<option value="${k}">${k.slice(8,10)} ${MN[+k.slice(5,7)-1]}</option>`).join('');
-  ds.value = keys.includes(prev) ? prev : keys[keys.length-1];   // keep date across tf switch if valid
+  // keep a valid chosen date across tf switch; else prefer the last COMPLETE day (no empty slots), else latest.
+  const hint=SP_DEF[tf];
+  ds.value = keys.includes(prev) ? prev : ((hint && keys.includes(hint)) ? hint : keys[keys.length-1]);
   drawSpread();
 }
 function fmtTS(k,i,tf){                                 // human label for a bar: dd/mm hh:mm (UTC)
@@ -845,41 +877,75 @@ function fmtTS(k,i,tf){                                 // human label for a bar
   const dt=new Date(Date.UTC(y,mo,d0)+i*3600000);                  // 1h bars: hour i of the start day
   return String(dt.getUTCDate()).padStart(2,'0')+'/'+String(dt.getUTCMonth()+1).padStart(2,'0')+' '+String(dt.getUTCHours()).padStart(2,'0')+':00';
 }
+function spTipShow(ev,bar,k,i,tf){                    // mouse-following tooltip: value/ema9/ema21/datetime
+  const tip=document.getElementById('sptip'); if(!tip) return;
+  const f=x=>x==null?'—':(+x).toFixed(3);
+  const col=bar.v>=0?'#2ecc71':'#ff5c5c';
+  tip.innerHTML='<div style="color:#8b93a8;font-size:11px;margin-bottom:3px">'+fmtTS(k,i,tf)+' UTC</div>'
+    +'<div><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:'+col+';margin-right:5px"></span>Spread <b>'+f(bar.v)+'</b></div>'
+    +'<div>EMA 9 &nbsp;<b>'+f(bar.e9)+'</b></div>'
+    +'<div>EMA 21 <b>'+f(bar.e21)+'</b></div>';
+  tip.style.display='block'; spTipMove(ev);
+}
+function spTipMove(ev){
+  const tip=document.getElementById('sptip'); if(!tip||tip.style.display==='none') return;
+  const w=tip.offsetWidth,h=tip.offsetHeight,pad=14; let x=ev.clientX+pad,y=ev.clientY+pad;
+  if(x+w>window.innerWidth) x=ev.clientX-w-pad;          // flip left near right edge
+  if(y+h>window.innerHeight) y=ev.clientY-h-pad;         // flip up near bottom edge
+  tip.style.left=x+'px'; tip.style.top=y+'px';
+}
+function spTipHide(){ const t=document.getElementById('sptip'); if(t) t.style.display='none'; }
 function drawSpread(){
+  spTipHide();
   const tf=document.getElementById('sptf').value, d=document.getElementById('spdate').value;
   const vals=(tf==='1h'?SP_1H:SP_4H)[d]||[];
   const svg=document.getElementById('spreadsvg'), W=780,H=340,L=52,R=12,T=28,B=92,pw=W-L-R,ph=H-T-B;
   const NSLOTS=24, bw=pw/NSLOTS*0.86;
   let s='<text x="'+L+'" y="16" fill="#d8dee9" font-size="12" font-weight="600">BTC \u00b7 EMA9\u2212EMA21 '+tf+' spread</text>';
-  if(vals.length){const last=vals[vals.length-1];
+  if(vals.length){const last=vals[vals.length-1].v;
     s+='<text x="'+(W-R)+'" y="16" fill="'+(last>=0?'#2ecc71':'#ff5c5c')+'" font-size="12" text-anchor="end" font-weight="600">'+last.toFixed(2)+(last>=0?' bullish':' bearish')+'</text>';}
   else{svg.innerHTML=s+'<text x="'+L+'" y="24" fill="#6b7590" font-size="12">No data</text>';return;}
 
-  let lo=Math.min.apply(null,vals),hi=Math.max.apply(null,vals); if(lo>0)lo=0; if(hi<0)hi=0;
+  let lo=Math.min.apply(null,vals.map(b=>b.v)),hi=Math.max.apply(null,vals.map(b=>b.v)); if(lo>0)lo=0; if(hi<0)hi=0;
   const pad=(hi-lo)*0.12||1; lo-=pad; hi+=pad;
   const y=v=>T+(hi-v)/(hi-lo)*ph, zy=y(0);
 
   for(let h=0;h<NSLOTS;h++){
-    const x=L+(h+0.5)/NSLOTS*pw, v=vals[h];
-    if(v===undefined||v===null) continue;               // empty slot -> blank (fixed layout)
-    const col=v>=0?'#2ecc71':'#ff5c5c';
+    const x=L+(h+0.5)/NSLOTS*pw, bar=vals[h];
+    if(bar==null||bar.v===undefined||bar.v===null) continue;   // empty slot -> blank (fixed layout)
+    const v=bar.v, col=v>=0?'#2ecc71':'#ff5c5c';
     const top=Math.min(y(v),zy), hgt=Math.abs(y(v)-zy)||0.8;
     s+='<rect x="'+(x-bw/2).toFixed(1)+'" y="'+top.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+hgt.toFixed(1)+'" fill="'+col+'" opacity="0.9"/>';
-    const lx=x.toFixed(1), ly=(v>=0? top-3 : top+hgt+9);
-    s+='<text x="'+lx+'" y="'+ly.toFixed(1)+'" fill="#d8dee9" font-size="8" text-anchor="middle">'+v.toFixed(2)+'</text>';
+    // invisible full-height hit area + data attrs so hover works anywhere in the column (not just on the bar)
+    const bjson=JSON.stringify(bar).replace(/'/g,"&#39;");
+    s+='<rect class="sphit" x="'+(x-pw/NSLOTS/2).toFixed(1)+'" y="'+T+'" width="'+(pw/NSLOTS).toFixed(1)+'" height="'+ph
+       +'" fill="transparent" data-h="'+h+'" data-bar=\''+bjson+'\' style="cursor:crosshair"/>';
     // timestamp label under each bar — rotated -50°, pivot at top of a dedicated bottom band,
-    // anchored end so it fans up-left and stays INSIDE the viewBox (no clipping on narrow screens)
     const ts=fmtTS(d,h,tf), ty=(T+ph)+22;   // just below plot area, inside H-B band
-    s+='<text x="'+lx+'" y="'+ty.toFixed(1)+'" fill="#8b93a8" font-size="9.5" text-anchor="end"'
-       +' transform="rotate(-50 '+lx+','+ty.toFixed(1)+')">'+ts+'</text>';
+    s+='<text x="'+x.toFixed(1)+'" y="'+ty.toFixed(1)+'" fill="#8b93a8" font-size="9.5" text-anchor="end"'
+       +' transform="rotate(-50 '+x.toFixed(1)+','+ty.toFixed(1)+')">'+ts+'</text>';
   }
   s+='<line x1="'+L+'" y1="'+zy.toFixed(1)+'" x2="'+(W-R)+'" y2="'+zy.toFixed(1)+'" stroke="#6b7590" stroke-width="0.8"/>';
   svg.innerHTML=s;
+  // wire hover on each hit column (delegated via mousemove for smoothness)
+  svg.onmousemove=function(ev){
+    const t=ev.target.closest?ev.target.closest('.sphit'):null;
+    if(t){ spTipShow(ev, JSON.parse(t.getAttribute('data-bar')), d, +t.getAttribute('data-h'), tf); }
+    else { spTipHide(); }
+  };
+  svg.onmouseleave=spTipHide;
 }
 spTF();   // initial populate (defaults to 1h) then drawSpread() inside
 </script>"""
 
-        js = js.replace("__SP1H__", json.dumps(data_1h)).replace("__SP4H__", json.dumps(data_4h))
+        # last COMPLETE day (24 bars for 1h; full window for 4h) per timeframe -> JS default on load,
+        # so a mid-day partial "today" never auto-selects and shows empty slots.
+        sp_def_1h = ([d for d in days_1h if len(data_1h[d]) >= 24] or [days_1h[-1]])[-1]
+        sp_def_4h = ([d for d in keys_4h if len(data_4h[d]) >= 24] or [keys_4h[-1]])[-1]
+        sp_def    = {"1h": sp_def_1h, "4h": sp_def_4h}
+        js = (js.replace("__SP1H__", json.dumps(data_1h))
+                .replace("__SP4H__", json.dumps(data_4h))
+                .replace("__SPDEF__", json.dumps(sp_def)))
         return widget + js
     except Exception:
         return ""
