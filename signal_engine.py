@@ -973,9 +973,14 @@ def _read_dash_jwt():
             except Exception as e:
                 print(f"[warn] could not cache JWT ({e})")
             return fresh
-        # no key available (e.g. CI without secret) — fall back to whatever was cached
-        if days_left is None and tok:
-            return tok                                   # keep old token rather than break the page
+        # mint failed (no key on runner + no cache file) — keep whatever was cached, else warn loudly
+        if tok:
+            print(f"[dash] JWT not re-minted; using cached token ({days_left:.0f}d left)" if days_left is not None
+                  else "[dash] JWT not re-minted; keeping unparseable cached token")
+        return tok
+    # returning a valid cached token with plenty of life — no action needed
+    if not tok:
+        print("[warn] _read_dash_jwt() returned EMPTY — page will fall back to snapshot (no Data API auth)")
     return tok
 
 

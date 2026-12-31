@@ -65,6 +65,7 @@ jobs:
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}   # Postgres signal-log (Neon/Supabase)
           NEON_MCP_KEY: ${{ secrets.NEON_MCP_KEY }}    # read-only MCP key for dashboard queries
+          DASH_JWT_PRIVATE_KEY: ${{ secrets.DASH_JWT_PRIVATE_KEY }}  # ES256 private PEM -> mints the anon-role Data API JWT (90d, self-healing)
         run: python signal_engine.py
 
       - name: Publish dashboard to gh-pages
