@@ -883,6 +883,102 @@ spTF();   // initial populate (defaults to 1h) then drawSpread() inside
         return widget + js
     except Exception:
         return ""
+# ---------------- Neon Data API (live dashboard fetch) ----------------
+# The gh-pages dashboard is a static snapshot, but it ALSO re-fetches live from Neon's
+# PostgREST Data API on load. Auth uses an ES256 JWT claiming role=anon; the anon DB role has
+# SELECT-only on signals + social_risk_daily (nothing secret to leak if the token is copied).
+#
+# SECURITY MODEL (defense in depth):
+#   * Private key  -> local disk / CI secret only. Signs tokens. Never shipped to gh-pages.
+#   * Public JWKS  -> jwks.json on gh-pages (public x,y point, no private scalar). Neon fetches it.
+#   * The JWT itself carries NO authority -- Postgres GRANTs do. A forged token claiming any role
+#     still hits `SET ROLE <role>` and is capped by that role's grants (anon = SELECT-only on 2 tables).
+#   * Token expiry is short (90d) so a leaked/stolen token self-expires; the hourly scan re-mints it.
+DATA_API_URL    = "https://ep-muddy-shape-bsuby77a.apirest.c-7.ap-southeast-1.aws.neon.tech/neondb/rest/v1"
+DASH_DIR        = Path(__file__).resolve().parent
+DASH_JWT_FILE   = DASH_DIR / "dash_jwt.txt"
+DASH_KEY_FILE   = DASH_DIR / "dash_jwt_key.pem"
+DASH_KID        = "trade-signals-dash-v2"      # must match the kid inside jwks.json on gh-pages
+DASH_TOKEN_TTL  = 90 * 86400                    # 90 days -- short-lived, auto-renewed by scan cron
+DASH_RENEW_SECS = 14 * 86400                    # re-mint when < 14 days of life remain
+
+def _dash_jwt_days_left(tok):
+    """Days until a JWT's exp claim (float); None if unparseable."""
+    try:
+        import base64 as _b64, json as _json
+        payload = tok.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = _json.loads(_b64.urlsafe_b64decode(payload))
+        return (int(claims.get("exp", 0)) - time.time()) / 86400.0
+    except Exception:
+        return None
+
+def _mint_dash_jwt():
+    """Sign a fresh anon-role ES256 JWT with the local private key. Returns token string or ''."""
+    import base64 as _b64, json as _json
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+    except Exception as e:
+        print(f"[dash] crypto lib unavailable ({e}) — cannot mint JWT"); return ""
+    # local file first; CI supplies the PEM via env var (secret DASH_JWT_PRIVATE_KEY).
+    # GitHub secrets store newlines literally, so normalize a literal backslash-n into real newlines.
+    pem = None
+    try:
+        if DASH_KEY_FILE.exists():
+            pem = DASH_KEY_FILE.read_bytes()
+    except Exception as e:
+        print(f"[dash] private key read failed ({e})")
+    if not pem:
+        raw = os.environ.get("DASH_JWT_PRIVATE_KEY", "")
+        if raw:
+            pem = raw.replace("\\n", "\n").encode()          # turn literal \n into real newlines
+    if not pem:
+        print("[dash] no private key (file or DASH_JWT_PRIVATE_KEY) — cannot mint"); return ""
+    try:
+        key = serialization.load_pem_private_key(pem, password=None)
+    except Exception as e:
+        print(f"[dash] private key load failed ({e})"); return ""
+
+    def b64u(b): return _b64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    header  = b64u(_json.dumps({"alg": "ES256", "typ": "JWT", "kid": DASH_KID}).encode())
+    now = int(time.time()); exp = now + DASH_TOKEN_TTL
+    payload = b64u(_json.dumps({"role": "anon", "sub": "dashboard",
+                                "iss": DASH_KID, "iat": now, "exp": exp}).encode())
+    msg = f"{header}.{payload}".encode()
+    r, s = decode_dss_signature(key.sign(msg, ec.ECDSA(hashes.SHA256())))
+    sig = b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+    return f"{header}.{payload}.{sig}"
+
+def _read_dash_jwt():
+    """Return the anon-role ES256 JWT for Data API calls (baked into the page).
+
+    Self-healing: re-mints when the cached token is missing or within DASH_RENEW_SECS of expiry,
+    so a short TTL stays valid forever via the hourly scan — no manual redeploy needed."""
+    tok = ""
+    try:
+        tok = DASH_JWT_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    days_left = _dash_jwt_days_left(tok) if tok else None
+    need_renew = (not tok) or (days_left is not None and days_left * 86400 < DASH_RENEW_SECS) \
+                 or (tok and days_left is None)          # unparseable -> treat as stale
+    if need_renew:
+        fresh = _mint_dash_jwt()
+        if fresh:
+            try:
+                DASH_JWT_FILE.write_text(fresh, encoding="utf-8")
+                print(f"[dash] minted fresh JWT ({_dash_jwt_days_left(fresh):.0f}d life)")
+            except Exception as e:
+                print(f"[warn] could not cache JWT ({e})")
+            return fresh
+        # no key available (e.g. CI without secret) — fall back to whatever was cached
+        if days_left is None and tok:
+            return tok                                   # keep old token rather than break the page
+    return tok
+
+
 def build_dashboard_html():
     """Query signals + latest scan state from Neon and render the dashboard page."""
     rows = _mcp_query(
@@ -985,7 +1081,8 @@ f'<div class="eblk"><span>1h EMA9</span><b>{_epx(r.get("ema9_1h"))}</b></div>'
     logs  = "".join(log_row(r) for r in rows[:60])
     spread_svg = _btc_spread_svg()
 
-    return f"""<!DOCTYPE html>
+    api = DATA_API_URL; jwt = _read_dash_jwt().replace('"','')
+    return (f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1036,8 +1133,88 @@ footer{{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}}
 <h2>BTC momentum — EMA9 vs EMA21 hourly spread (UTC)</h2>{spread_svg}<p class="dim" style="font-size:11px;margin:6px 0 4px">Pick a date to see that day's hourly EMA9−EMA21 difference · green = bullish, red = bearish</p><h2>Fired signals ({len(sig_rows)})</h2>{sigs}
 <h2>Full log (newest 60)</h2>
 <div class="twrap"><table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>E200</th><th>1h E9</th><th>1h E21</th><th>4h E9</th><th>4h E21</th><th>F&amp;G</th></tr>{logs}</table></div>
-<footer>alexchangbz/trade-signals · data from Neon (trade-signal) · refreshes every scan (~30 min)</footer>
-</body></html>"""
+<footer>alexchangbz/trade-signals · data from Neon (trade-signal) · <span id="livestate">live via Data API</span></footer>
+<script>
+// ---- LIVE FETCH: re-render hero cards + log table straight from the Neon Data API ----
+(function(){{
+  const API = "{api}";
+  const JWT = "{jwt}";
+  const PAIRS = ["BTC-USD","ETH-USD","AVAX-USD","LINK-USD","XAU-USD"];
+  const COLS = "id,ts_my,pair,signal_type,side,entry,stop_loss,take_profit,rsi_daily,above_ema200,funding_pct,timeframe,ema9_1h,ema21_1h,ema9_4h,ema21_4h";
+  const H = {{ "Authorization": "Bearer "+JWT }};
+  const fmt = (v,d=2) => v==null||isNaN(v) ? "—" : "$"+Number(v).toLocaleString("en-US",{{minimumFractionDigits:d,maximumFractionDigits:d}});
+  async function get(path){{
+    const r = await fetch(API+path, {{headers:H}});
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    return r.json();
+  }}
+  async function refresh(){{
+    try{{
+      // latest per pair (order desc, we pick first occurrence of each)
+      const rows = await get("/signals?select="+COLS+"&order=id.desc&limit=500");
+      if(!rows.length) return;
+      const latest={{}}; for(const r of rows){{ if(!(r.pair in latest)) latest[r.pair]=r; }}
+      // hero cards
+      const grid=document.querySelector(".grid");
+      if(grid){{
+        let html="";
+        for(const p of PAIRS){{
+          const r=latest[p]; if(!r) continue;
+          const rsi=r.rsi_daily!=null?Number(r.rsi_daily):0;
+          const cls=rsi<40?"dn":(rsi>60?"ov":"");
+          const above=r.above_ema200==="Y";
+          html+='<div class="card"><div class="cpair">'+p.replace("-USD","")+'</div>'
+            +'<div class="cpx">'+fmt(r.entry)+'</div>'
+            +'<div class="crow">RSI <b class="'+cls+'">'+rsi.toFixed(1)+'</b></div>'
+            +'<div class="crow '+(above?"g":"r")+'">'+(above?"▲ above EMA200":"▼ below EMA200")+'</div>'
+            +'<div class="eblk"><span>1h EMA9</span><b>'+fmt(r.ema9_1h)+'</b></div>'
+            +'<div class="eblk"><span>1h EMA21</span><b>'+fmt(r.ema21_1h)+'</b></div>'
+            +'<div class="eblk"><span>4h EMA9</span><b>'+fmt(r.ema9_4h)+'</b></div>'
+            +'<div class="eblk"><span>4h EMA21</span><b>'+fmt(r.ema21_4h)+'</b></div>'
+            +'<div class="crow dim">fund '+(r.funding_pct!=null?(Number(r.funding_pct)>=0?"+":"")+Number(r.funding_pct).toFixed(3)+"%/8h":"—")+'</div>'
+            +'<div class="crow dim">'+(r.ts_my||"")+'</div></div>';
+        }}
+        grid.innerHTML=html;
+      }}
+      // log table (newest 60) — replace the <tr> rows after header
+      const tbl=document.querySelector(".twrap table");
+      if(tbl){{
+        let trs="";
+        for(const r of rows.slice(0,60)){{
+          const isSig=(r.signal_type&&r.signal_type!=="(none)")||false;
+          trs+='<tr'+(isSig?' class="sigrow"':'')+'><td class="dim">'+(r.ts_my||"")+'</td>'
+            +'<td><b>'+r.pair.replace("-USD","")+'</b></td>'
+            +'<td>'+(r.signal_type||"—")+'</td><td>'+(r.side||"—")+'</td>'
+            +'<td>'+(r.entry?fmt(r.entry):"—")+'</td>'
+            +'<td>'+(r.rsi_daily!=null?Number(r.rsi_daily).toFixed(1):"—")+'</td>'
+            +'<td>'+(r.above_ema200==="Y"?"▲":"▼")+'</td>'
+            +'<td class="ema">'+fmt(r.ema9_1h)+'</td><td class="ema">'+fmt(r.ema21_1h)+'</td>'
+            +'<td class="ema">'+fmt(r.ema9_4h)+'</td><td class="ema">'+fmt(r.ema21_4h)+'</td>'
+            +'<td>—</td></tr>';
+        }}
+        // keep header row, drop old data rows
+        const hdr=tbl.querySelector("tr");
+        tbl.innerHTML=""; if(hdr) tbl.appendChild(hdr);
+        tbl.insertAdjacentHTML("beforeend",trs);
+      }}
+      // stat counters
+      const stats=document.querySelectorAll(".stat b");
+      if(stats.length>=3){{
+        stats[0].textContent=rows.length;
+        let sigs=0; for(const r of rows){{ if(r.signal_type&&r.signal_type!=="(none)") sigs++; }}
+        stats[1].textContent=sigs; stats[2].textContent=rows.length-sigs;
+      }}
+      const ls=document.getElementById("livestate");
+      if(ls) ls.textContent="live · "+new Date().toLocaleTimeString();
+    }}catch(e){{
+      const ls=document.getElementById("livestate");
+      if(ls) ls.textContent="snapshot ("+(e.message||"offline")+")";
+    }}
+  }}
+  refresh(); setInterval(refresh, 60000);   // re-fetch every 60s while page is open
+}})();
+</script>
+</body></html>""")
 
 def publish_dashboard():
     """Render + write index.html. Publishing to gh-pages happens in the workflow."""
