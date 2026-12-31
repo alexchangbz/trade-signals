@@ -917,9 +917,10 @@ function drawSpread(){
     const top=Math.min(y(v),zy), hgt=Math.abs(y(v)-zy)||0.8;
     s+='<rect x="'+(x-bw/2).toFixed(1)+'" y="'+top.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+hgt.toFixed(1)+'" fill="'+col+'" opacity="0.9"/>';
     // invisible full-height hit area + data attrs so hover works anywhere in the column (not just on the bar)
-    const bjson=JSON.stringify(bar).replace(/'/g,"&#39;");
+    const bjson=JSON.stringify(bar).replace(/'/g,"&#39;");          // JSON with any apostrophes entity-encoded
+    const Q=String.fromCharCode(39);                                 // single-quote char, avoids escaping in the attr
     s+='<rect class="sphit" x="'+(x-pw/NSLOTS/2).toFixed(1)+'" y="'+T+'" width="'+(pw/NSLOTS).toFixed(1)+'" height="'+ph
-       +'" fill="transparent" data-h="'+h+'" data-bar=\''+bjson+'\' style="cursor:crosshair"/>';
+       +'" fill="transparent" data-h="'+h+'" data-bar='+Q+bjson+Q+' style="cursor:crosshair"/>';
     // timestamp label under each bar — rotated -50°, pivot at top of a dedicated bottom band,
     const ts=fmtTS(d,h,tf), ty=(T+ph)+22;   // just below plot area, inside H-B band
     s+='<text x="'+x.toFixed(1)+'" y="'+ty.toFixed(1)+'" fill="#8b93a8" font-size="9.5" text-anchor="end"'
