@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700&display=swap" rel="stylesheet">
+<title>Trade Signals — Neon Dashboard</title>
+<style>
+:root{--bg:#0b0e14;--panel:#131722;--line:#232a3d;--tx:#d8dee9;--dim:#6b7590;--g:#2ecc71;--r:#ff5c5c;--a:#f0b90b}
+*{box-sizing:border-box;margin:0}body{background:var(--bg);color:var(--tx);font:14px/1.45 Roboto,-apple-system,Segoe UI,sans-serif;padding:16px;max-width:820px;margin:auto}
+h1{font-size:19px;display:flex;justify-content:space-between;align-items:baseline}h1 small{color:var(--dim);font-weight:400;font-size:12px}
+.top{display:flex;gap:10px;margin:14px 0}.stat{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}
+.stat b{font-size:20px;display:block}.stat span{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+.cpair{color:var(--a);font-weight:700;letter-spacing:.5px}.cpx{font-size:19px;font-weight:600;margin:4px 0}
+.crow{font-size:12px;color:var(--dim)}
+.eblk{display:flex;justify-content:space-between;font-size:12px;padding:2.5px 0;border-top:1px solid var(--line)}
+.eblk span{color:var(--dim)}.eblk b{font-weight:600}.crow b.dn{color:var(--r)}.crow b.ov{color:var(--a)}.g{color:var(--g)}.r{color:var(--r)}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);margin:18px 0 10px}
+.sig{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--a);border-radius:10px;padding:12px;margin-bottom:10px}
+.sig.sl{border-left-color:var(--g)}.sig.ss{border-left-color:var(--r)}
+.badge{background:#232a3d;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;margin:0 6px}
+.stype{color:var(--dim);font-size:12px;margin:4px 0 8px}
+.sgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center;font-size:12px;color:var(--dim)}.sgrid b{color:var(--tx);font-size:15px}
+table{width:100%;border-collapse:collapse;background:var(--panel);border-radius:10px;overflow:hidden;font-size:13px}
+th,td{padding:8px 9px;text-align:left;border-bottom:1px solid var(--line)}th{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+tr.sigrow td{background:#16241c}.dim{color:var(--dim)}
+.twrap{overflow-x:auto}
+.sigmore{margin-top:8px}
+.sigmore>summary{list-style:none;cursor:pointer;padding:9px 12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;color:var(--dim);font-size:13px}
+.sigmore>summary::-webkit-details-marker{display:none}
+.sigmore[open]>summary{color:var(--tx)}
+.sigmore>.sig{margin-top:8px}
+.spreadbox{margin:4px 0}
+.dimsel{background:#131722;color:#d8dee9;border:1px solid #232a3d;border-radius:8px;padding:5px 10px;font-size:13px;margin-left:6px}
+.sbarrow{display:flex;align-items:center;gap:8px;margin-bottom:8px}td.ema{font-size:12px;white-space:nowrap}
+footer{text-align:center;color:var(--dim);font-size:11px;margin-top:18px}
+</style></head><body>
+<h1>⚡ Trade Signals <small>updated 03/01/27 12:08AM MYT · Neon DB</small></h1>
+<div class="top">
+<div class="stat"><b>100</b><span>rows logged</span></div>
+<div class="stat"><b class="g">4</b><span>signals fired</span></div>
+<div class="stat"><b>96</b><span>idle scans</span></div>
+<div class="stat"><b class="r">12</b><span>fear &amp; greed</span></div>
+</div>
+<h2>Market snapshot — latest per pair</h2>
+<div class="grid"><div class="card"><div class="cpair">BTC</div><div class="cpx">$46,944.78</div><div class="crow">RSI <b class="">41.9</b></div><div class="crow r">▼ below EMA200</div><div class="eblk"><span>1h EMA9</span><b>$46,934.77</b></div><div class="eblk"><span>1h EMA21</span><b>$47,292.49</b></div><div class="eblk"><span>4h EMA9</span><b>$47,612.22</b></div><div class="eblk"><span>4h EMA21</span><b>$48,284.92</b></div><div class="crow dim">fund —</div><div class="crow dim">03/01/27 12:06AM</div></div><div class="card"><div class="cpair">ETH</div><div class="cpx">$1,499.55</div><div class="crow">RSI <b class="">44.0</b></div><div class="crow r">▼ below EMA200</div><div class="eblk"><span>1h EMA9</span><b>$1,513.97</b></div><div class="eblk"><span>1h EMA21</span><b>$1,533.77</b></div><div class="eblk"><span>4h EMA9</span><b>$1,539.25</b></div><div class="eblk"><span>4h EMA21</span><b>$1,561.48</b></div><div class="crow dim">fund —</div><div class="crow dim">03/01/27 12:07AM</div></div><div class="card"><div class="cpair">AVAX</div><div class="cpx">$5.26</div><div class="crow">RSI <b class="dn">33.7</b></div><div class="crow r">▼ below EMA200</div><div class="eblk"><span>1h EMA9</span><b>$5.28</b></div><div class="eblk"><span>1h EMA21</span><b>$5.34</b></div><div class="eblk"><span>4h EMA9</span><b>$5.37</b></div><div class="eblk"><span>4h EMA21</span><b>$5.47</b></div><div class="crow dim">fund —</div><div class="crow dim">03/01/27 12:07AM</div></div><div class="card"><div class="cpair">LINK</div><div class="cpx">$6.99</div><div class="crow">RSI <b class="dn">35.5</b></div><div class="crow r">▼ below EMA200</div><div class="eblk"><span>1h EMA9</span><b>$7.04</b></div><div class="eblk"><span>1h EMA21</span><b>$7.13</b></div><div class="eblk"><span>4h EMA9</span><b>$7.17</b></div><div class="eblk"><span>4h EMA21</span><b>$7.33</b></div><div class="crow dim">fund —</div><div class="crow dim">03/01/27 12:07AM</div></div><div class="card"><div class="cpair">XAU</div><div class="cpx">$3,534.38</div><div class="crow">RSI <b class="dn">38.1</b></div><div class="crow r">▼ below EMA200</div><div class="eblk"><span>1h EMA9</span><b>$3,535.81</b></div><div class="eblk"><span>1h EMA21</span><b>$3,539.43</b></div><div class="eblk"><span>4h EMA9</span><b>$3,541.16</b></div><div class="eblk"><span>4h EMA21</span><b>$3,547.24</b></div><div class="crow dim">fund —</div><div class="crow dim">03/01/27 12:08AM</div></div></div>
+<h2>BTC momentum — EMA9 vs EMA21 hourly spread (UTC)</h2><div class="spreadbox">
+  <div class="sbarrow"><span class="dim" style="font-size:12px">Timeframe</span>
+    <select id="sptf" onchange="spTF()" class="dimsel">
+      <option value="1h" selected>1 hour (per day)</option>
+      <option value="4h">4 hour (4 days from month start)</option></select>
+    <span class="dim" style="font-size:12px;margin-left:8px">Date</span>
+    <select id="spdate" onchange="drawSpread()" class="dimsel"></select></div>
+  <svg id="spreadsvg" viewBox="0 0 780 340" width="100%" preserveAspectRatio="xMidYMid meet"
+       style="background:#131722;border:1px solid #232a3d;border-radius:10px;font-family:Roboto,-apple-system,Segoe UI,sans-serif"></svg>
+  <div id="sptip" style="position:fixed;z-index:99;pointer-events:none;display:none;background:#1b2233;
+       border:1px solid #2f3a54;border-radius:8px;padding:7px 10px;font-size:12px;line-height:1.5;color:#d8dee9;
+       box-shadow:0 4px 16px rgba(0,0,0,.45);font-family:Roboto,-apple-system,Segoe UI,sans-serif"></div>
+</div><script>
+const SP_1H={"2027-01-01": [{"v": -265.725, "e9": 49448.18, "e21": 49713.905}, {"v": -278.09, "e9": 49381.222, "e21": 49659.312}, {"v": -265.65, "e9": 49357.682, "e21": 49623.331}, {"v": -263.822, "e9": 49316.757, "e21": 49580.579}, {"v": -266.967, "e9": 49267.021, "e21": 49533.988}, {"v": -261.776, "e9": 49232.043, "e21": 49493.819}, {"v": -227.419, "e9": 49251.402, "e21": 49478.821}, {"v": -196.928, "e9": 49269.4, "e21": 49466.327}, {"v": -172.282, "e9": 49281.762, "e21": 49454.044}, {"v": -140.123, "e9": 49312.007, "e21": 49452.13}, {"v": -105.205, "e9": 49352.67, "e21": 49457.874}, {"v": -90.132, "e9": 49362.768, "e21": 49452.9}, {"v": -86.277, "e9": 49354.814, "e21": 49441.091}, {"v": -65.819, "e9": 49377.941, "e21": 49443.76}, {"v": -112.569, "e9": 49281.263, "e21": 49393.832}, {"v": -128.74, "e9": 49232.854, "e21": 49361.595}, {"v": -131.846, "e9": 49205.704, "e21": 49337.55}, {"v": -126.396, "e9": 49193.721, "e21": 49320.117}, {"v": -141.228, "e9": 49145.463, "e21": 49286.691}, {"v": -141.442, "e9": 49121.532, "e21": 49262.974}, {"v": -163.515, "e9": 49057.491, "e21": 49221.006}, {"v": -287.952, "e9": 48802.105, "e21": 49090.057}, {"v": -402.124, "e9": 48544.798, "e21": 48946.921}, {"v": -498.957, "e9": 48300.25, "e21": 48799.207}], "2027-01-02": [{"v": -620.878, "e9": 47993.568, "e21": 48614.446}, {"v": -657.076, "e9": 47823.725, "e21": 48480.801}, {"v": -669.567, "e9": 47691.312, "e21": 48360.879}, {"v": -658.382, "e9": 47600.224, "e21": 48258.606}, {"v": -671.477, "e9": 47466.485, "e21": 48137.963}, {"v": -681.901, "e9": 47335.462, "e21": 48017.363}, {"v": -669.946, "e9": 47243.73, "e21": 47913.676}, {"v": -664.928, "e9": 47141.272, "e21": 47806.2}, {"v": -631.509, "e9": 47091.718, "e21": 47723.227}, {"v": -596.944, "e9": 47049.836, "e21": 47646.78}, {"v": -534.781, "e9": 47064.311, "e21": 47599.092}, {"v": -479.799, "e9": 47075.981, "e21": 47555.78}, {"v": -448.867, "e9": 47052.723, "e21": 47501.59}, {"v": -430.73, "e9": 47011.163, "e21": 47441.893}, {"v": -432.512, "e9": 46936.108, "e21": 47368.62}, {"v": -398.213, "e9": 46926.905, "e21": 47325.117}, {"v": -360.1, "e9": 46930.41, "e21": 47290.509}]}, SP_4H={"2027-01-01": [{"v": 272.158, "e9": 49586.36, "e21": 49314.201}, {"v": 206.098, "e9": 49510.61, "e21": 49304.511}, {"v": 177.551, "e9": 49492.622, "e21": 49315.071}, {"v": 127.502, "e9": 49430.458, "e21": 49302.956}, {"v": 74.983, "e9": 49355.423, "e21": 49280.44}, {"v": -95.529, "e9": 49055.314, "e21": 49150.844}, {"v": -302.641, "e9": 48659.688, "e21": 48962.329}, {"v": -473.881, "e9": 48295.307, "e21": 48769.189}, {"v": -571.543, "e9": 48037.28, "e21": 48608.823}, {"v": -650.999, "e9": 47796.354, "e21": 48447.353}, {"v": -684.755, "e9": 47625.969, "e21": 48310.723}], "2027-01-02": [{"v": -302.641, "e9": 48659.688, "e21": 48962.329}, {"v": -473.881, "e9": 48295.307, "e21": 48769.189}, {"v": -571.543, "e9": 48037.28, "e21": 48608.823}, {"v": -650.999, "e9": 47796.354, "e21": 48447.353}, {"v": -684.755, "e9": 47625.969, "e21": 48310.723}]}, SP_DEF={"1h": "2027-01-01", "4h": "2027-01-02"};   // SP_DEF: last COMPLETE day per tf (no empty slots on load)
+function spTF(){                                        // timeframe changed -> repopulate date list + redraw
+  const tf=document.getElementById('sptf').value, ds=document.getElementById('spdate');
+  let keys=(tf==='1h'?Object.keys(SP_1H):Object.keys(SP_4H)).sort();   // ascending
+  const MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const prev=ds.value;                                    // capture BEFORE rebuilding (innerHTML resets .value)
+  ds.innerHTML=keys.map(k=>`<option value="${k}">${k.slice(8,10)} ${MN[+k.slice(5,7)-1]}</option>`).join('');
+  // keep a valid chosen date across tf switch; else prefer the last COMPLETE day (no empty slots), else latest.
+  const hint=SP_DEF[tf];
+  ds.value = keys.includes(prev) ? prev : ((hint && keys.includes(hint)) ? hint : keys[keys.length-1]);
+  drawSpread();
+}
+function fmtTS(k,i,tf){                                 // human label for a bar: dd/mm hh:mm (UTC)
+  const y=+k.slice(0,4), mo=+k.slice(5,7)-1, d0=+k.slice(8,10);   // window start date
+  if(tf==='4h'){                                          // each bar = i*4 hours after the start midnight
+    const dt=new Date(Date.UTC(y,mo,d0)+i*4*3600000);             // add offset in ms -> real day/hour
+    return String(dt.getUTCDate()).padStart(2,'0')+'/'+String(dt.getUTCMonth()+1).padStart(2,'0')+' '+String(dt.getUTCHours()).padStart(2,'0')+':00';
+  }
+  const dt=new Date(Date.UTC(y,mo,d0)+i*3600000);                  // 1h bars: hour i of the start day
+  return String(dt.getUTCDate()).padStart(2,'0')+'/'+String(dt.getUTCMonth()+1).padStart(2,'0')+' '+String(dt.getUTCHours()).padStart(2,'0')+':00';
+}
+function spTipShow(ev,bar,k,i,tf){                    // mouse-following tooltip: value/ema9/ema21/datetime
+  const tip=document.getElementById('sptip'); if(!tip) return;
+  const f=x=>x==null?'—':(+x).toFixed(3);
+  const col=bar.v>=0?'#2ecc71':'#ff5c5c';
+  tip.innerHTML='<div style="color:#8b93a8;font-size:11px;margin-bottom:3px">'+fmtTS(k,i,tf)+' UTC</div>'
+    +'<div><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:'+col+';margin-right:5px"></span>Spread <b>'+f(bar.v)+'</b></div>'
+    +'<div>EMA 9 &nbsp;<b>'+f(bar.e9)+'</b></div>'
+    +'<div>EMA 21 <b>'+f(bar.e21)+'</b></div>';
+  tip.style.display='block'; spTipMove(ev);
+}
+function spTipMove(ev){
+  const tip=document.getElementById('sptip'); if(!tip||tip.style.display==='none') return;
+  const w=tip.offsetWidth,h=tip.offsetHeight,pad=14; let x=ev.clientX+pad,y=ev.clientY+pad;
+  if(x+w>window.innerWidth) x=ev.clientX-w-pad;          // flip left near right edge
+  if(y+h>window.innerHeight) y=ev.clientY-h-pad;         // flip up near bottom edge
+  tip.style.left=x+'px'; tip.style.top=y+'px';
+}
+function spTipHide(){ const t=document.getElementById('sptip'); if(t) t.style.display='none'; }
+function drawSpread(){
+  spTipHide();
+  const tf=document.getElementById('sptf').value, d=document.getElementById('spdate').value;
+  const vals=(tf==='1h'?SP_1H:SP_4H)[d]||[];
+  const svg=document.getElementById('spreadsvg'), W=780,H=340,L=52,R=12,T=28,B=92,pw=W-L-R,ph=H-T-B;
+  const NSLOTS=24, bw=pw/NSLOTS*0.86;
+  let s='<text x="'+L+'" y="16" fill="#d8dee9" font-size="12" font-weight="600">BTC · EMA9−EMA21 '+tf+' spread</text>';
+  if(vals.length){const last=vals[vals.length-1].v;
+    s+='<text x="'+(W-R)+'" y="16" fill="'+(last>=0?'#2ecc71':'#ff5c5c')+'" font-size="12" text-anchor="end" font-weight="600">'+last.toFixed(2)+(last>=0?' bullish':' bearish')+'</text>';}
+  else{svg.innerHTML=s+'<text x="'+L+'" y="24" fill="#6b7590" font-size="12">No data</text>';return;}
+
+  let lo=Math.min.apply(null,vals.map(b=>b.v)),hi=Math.max.apply(null,vals.map(b=>b.v)); if(lo>0)lo=0; if(hi<0)hi=0;
+  const pad=(hi-lo)*0.12||1; lo-=pad; hi+=pad;
+  const y=v=>T+(hi-v)/(hi-lo)*ph, zy=y(0);
+
+  for(let h=0;h<NSLOTS;h++){
+    const x=L+(h+0.5)/NSLOTS*pw, bar=vals[h];
+    if(bar==null||bar.v===undefined||bar.v===null) continue;   // empty slot -> blank (fixed layout)
+    const v=bar.v, col=v>=0?'#2ecc71':'#ff5c5c';
+    const top=Math.min(y(v),zy), hgt=Math.abs(y(v)-zy)||0.8;
+    s+='<rect x="'+(x-bw/2).toFixed(1)+'" y="'+top.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+hgt.toFixed(1)+'" fill="'+col+'" opacity="0.9"/>';
+    // invisible full-height hit area + data attrs so hover works anywhere in the column (not just on the bar)
+    const bjson=JSON.stringify(bar).replace(/'/g,"&#39;");          // JSON with any apostrophes entity-encoded
+    const Q=String.fromCharCode(39);                                 // single-quote char, avoids escaping in the attr
+    s+='<rect class="sphit" x="'+(x-pw/NSLOTS/2).toFixed(1)+'" y="'+T+'" width="'+(pw/NSLOTS).toFixed(1)+'" height="'+ph
+       +'" fill="transparent" data-h="'+h+'" data-bar='+Q+bjson+Q+' style="cursor:crosshair"/>';
+    // timestamp label under each bar — rotated -50°, pivot at top of a dedicated bottom band,
+    const ts=fmtTS(d,h,tf), ty=(T+ph)+22;   // just below plot area, inside H-B band
+    s+='<text x="'+x.toFixed(1)+'" y="'+ty.toFixed(1)+'" fill="#8b93a8" font-size="9.5" text-anchor="end"'
+       +' transform="rotate(-50 '+x.toFixed(1)+','+ty.toFixed(1)+')">'+ts+'</text>';
+  }
+  s+='<line x1="'+L+'" y1="'+zy.toFixed(1)+'" x2="'+(W-R)+'" y2="'+zy.toFixed(1)+'" stroke="#6b7590" stroke-width="0.8"/>';
+  svg.innerHTML=s;
+  // wire hover on each hit column (delegated via mousemove for smoothness)
+  svg.onmousemove=function(ev){
+    const t=ev.target.closest?ev.target.closest('.sphit'):null;
+    if(t){ spTipShow(ev, JSON.parse(t.getAttribute('data-bar')), d, +t.getAttribute('data-h'), tf); }
+    else { spTipHide(); }
+  };
+  svg.onmouseleave=spTipHide;
+}
+spTF();   // initial populate (defaults to 1h) then drawSpread() inside
+</script><p class="dim" style="font-size:11px;margin:6px 0 4px">Pick a date to see that day's hourly EMA9−EMA21 difference · green = bullish, red = bearish</p><h2>Fired signals (4)</h2><div class="sig ss"><div class="sh"><b>LINK-USD</b> <span class="badge">SHORT</span><span class="dim"> 03/01/27 12:07AM</span></div><div class="stype">KOENZ BREAKOUT · 4h 6.0R</div><div class="sgrid"><div>Entry<br><b>$6.99</b></div><div>Stop<br><b class="r">$7.56</b></div><div>Target<br><b class="g">$3.60</b></div></div></div><details class="sigmore"><summary>▸ Show 3 more signals (4 total)</summary><div class="sig ss"><div class="sh"><b>ETH-USD</b> <span class="badge">SHORT</span><span class="dim"> 03/01/27 12:07AM</span></div><div class="stype">KOENZ BREAKOUT · 4h 6.0R</div><div class="sgrid"><div>Entry<br><b>$1,499.55</b></div><div>Stop<br><b class="r">$1,616.38</b></div><div>Target<br><b class="g">$798.54</b></div></div></div><div class="sig ss"><div class="sh"><b>AVAX-USD</b> <span class="badge">SHORT</span><span class="dim"> 03/01/27 12:07AM</span></div><div class="stype">KOENZ BREAKOUT · 4h 6.0R</div><div class="sgrid"><div>Entry<br><b>$5.26</b></div><div>Stop<br><b class="r">$5.67</b></div><div>Target<br><b class="g">$2.85</b></div></div></div><div class="sig ss"><div class="sh"><b>BTC-USD</b> <span class="badge">SHORT</span><span class="dim"> 03/01/27 12:06AM</span></div><div class="stype">KOENZ BREAKOUT · 4h 6.0R</div><div class="sgrid"><div>Entry<br><b>$46,944.78</b></div><div>Stop<br><b class="r">$49,224.05</b></div><div>Target<br><b class="g">$33,269.16</b></div></div></div></details>
+<h2>Full log (newest 60)</h2>
+<div class="twrap"><table><tr><th>Time MYT</th><th>Pair</th><th>Type</th><th>Side</th><th>Entry</th><th>RSI</th><th>E200</th><th>1h E9</th><th>1h E21</th><th>4h E9</th><th>4h E21</th><th>F&amp;G</th></tr><tr><td class="dim">03/01/27 12:08AM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,534.38</td><td>38.1</td><td>▼</td><td class="ema">$3,535.81</td><td class="ema">$3,539.43</td><td class="ema">$3,541.16</td><td class="ema">$3,547.24</td><td>12</td></tr><tr class="sigrow"><td class="dim">03/01/27 12:07AM</td><td><b>LINK</b></td><td>KOENZ BREAKOUT</td><td>Short</td><td>$6.99</td><td>35.5</td><td>▼</td><td class="ema">$7.04</td><td class="ema">$7.13</td><td class="ema">$7.17</td><td class="ema">$7.33</td><td>12</td></tr><tr class="sigrow"><td class="dim">03/01/27 12:07AM</td><td><b>ETH</b></td><td>KOENZ BREAKOUT</td><td>Short</td><td>$1,499.55</td><td>44.0</td><td>▼</td><td class="ema">$1,513.97</td><td class="ema">$1,533.77</td><td class="ema">$1,539.25</td><td class="ema">$1,561.48</td><td>12</td></tr><tr class="sigrow"><td class="dim">03/01/27 12:07AM</td><td><b>AVAX</b></td><td>KOENZ BREAKOUT</td><td>Short</td><td>$5.26</td><td>33.7</td><td>▼</td><td class="ema">$5.28</td><td class="ema">$5.34</td><td class="ema">$5.37</td><td class="ema">$5.47</td><td>12</td></tr><tr class="sigrow"><td class="dim">03/01/27 12:06AM</td><td><b>BTC</b></td><td>KOENZ BREAKOUT</td><td>Short</td><td>$46,944.78</td><td>41.9</td><td>▼</td><td class="ema">$46,934.77</td><td class="ema">$47,292.49</td><td class="ema">$47,612.22</td><td class="ema">$48,284.92</td><td>12</td></tr><tr><td class="dim">03/01/27 12:03AM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,534.82</td><td>38.1</td><td>▼</td><td class="ema">$3,535.78</td><td class="ema">$3,539.42</td><td class="ema">$3,541.13</td><td class="ema">$3,547.23</td><td>12</td></tr><tr><td class="dim">03/01/27 12:03AM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$6.99</td><td>35.4</td><td>▼</td><td class="ema">$7.04</td><td class="ema">$7.13</td><td class="ema">$7.17</td><td class="ema">$7.33</td><td>12</td></tr><tr><td class="dim">03/01/27 12:02AM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,498.93</td><td>44.0</td><td>▼</td><td class="ema">$1,514.19</td><td class="ema">$1,533.86</td><td class="ema">$1,539.56</td><td class="ema">$1,561.63</td><td>12</td></tr><tr><td class="dim">03/01/27 12:01AM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.26</td><td>33.6</td><td>▼</td><td class="ema">$5.27</td><td class="ema">$5.34</td><td class="ema">$5.37</td><td class="ema">$5.47</td><td>12</td></tr><tr><td class="dim">03/01/27 12:01AM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$46,884.38</td><td>41.8</td><td>▼</td><td class="ema">$46,930.62</td><td class="ema">$47,290.70</td><td class="ema">$47,606.29</td><td class="ema">$48,282.54</td><td>12</td></tr><tr><td class="dim">02/01/27 11:48PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$6.91</td><td>34.4</td><td>▼</td><td class="ema">$7.04</td><td class="ema">$7.14</td><td class="ema">—</td><td class="ema">—</td><td>12</td></tr><tr><td class="dim">02/01/27 11:47PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,478.09</td><td>42.2</td><td>▼</td><td class="ema">$1,513.88</td><td class="ema">$1,535.50</td><td class="ema">$1,545.36</td><td class="ema">$1,565.94</td><td>12</td></tr><tr><td class="dim">02/01/27 11:46PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.21</td><td>32.7</td><td>▼</td><td class="ema">$5.27</td><td class="ema">$5.34</td><td class="ema">$5.39</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 11:46PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$46,256.49</td><td>40.3</td><td>▼</td><td class="ema">$46,808.78</td><td class="ema">$47,271.49</td><td class="ema">$47,657.67</td><td class="ema">$48,364.31</td><td>12</td></tr><tr><td class="dim">02/01/27 11:34PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,530.11</td><td>37.6</td><td>▼</td><td class="ema">$3,535.21</td><td class="ema">$3,539.50</td><td class="ema">$3,541.89</td><td class="ema">$3,548.09</td><td>12</td></tr><tr><td class="dim">02/01/27 11:33PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$6.94</td><td>34.9</td><td>▼</td><td class="ema">$7.04</td><td class="ema">$7.14</td><td class="ema">$7.20</td><td class="ema">$7.36</td><td>12</td></tr><tr><td class="dim">02/01/27 11:32PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,486.93</td><td>43.0</td><td>▼</td><td class="ema">$1,516.26</td><td class="ema">$1,536.58</td><td class="ema">$1,547.99</td><td class="ema">$1,567.13</td><td>12</td></tr><tr><td class="dim">02/01/27 11:32PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.22</td><td>33.0</td><td>▼</td><td class="ema">$5.27</td><td class="ema">$5.34</td><td class="ema">$5.39</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 11:30PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$46,423.22</td><td>40.7</td><td>▼</td><td class="ema">$46,839.85</td><td class="ema">$47,285.62</td><td class="ema">$47,684.99</td><td class="ema">$48,376.72</td><td>12</td></tr><tr><td class="dim">02/01/27 11:18PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,531.81</td><td>37.8</td><td>▼</td><td class="ema">$3,535.55</td><td class="ema">$3,539.66</td><td class="ema">$3,542.24</td><td class="ema">$3,548.25</td><td>12</td></tr><tr><td class="dim">02/01/27 11:18PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$6.98</td><td>35.3</td><td>▼</td><td class="ema">$7.05</td><td class="ema">$7.14</td><td class="ema">$7.21</td><td class="ema">$7.36</td><td>12</td></tr><tr><td class="dim">02/01/27 11:17PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,501.67</td><td>33.6</td><td>▼</td><td class="ema">$1,519.10</td><td class="ema">$1,537.87</td><td class="ema">$1,550.86</td><td class="ema">$1,568.43</td><td>12</td></tr><tr><td class="dim">02/01/27 11:16PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.24</td><td>33.3</td><td>▼</td><td class="ema">$5.28</td><td class="ema">$5.34</td><td class="ema">$5.40</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 11:15PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$46,688.37</td><td>41.3</td><td>▼</td><td class="ema">$46,884.40</td><td class="ema">$47,305.87</td><td class="ema">$47,732.32</td><td class="ema">$48,398.24</td><td>12</td></tr><tr><td class="dim">02/01/27 11:03PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,533.01</td><td>37.9</td><td>▼</td><td class="ema">$3,535.79</td><td class="ema">$3,539.76</td><td class="ema">$3,542.47</td><td class="ema">$3,548.36</td><td>12</td></tr><tr><td class="dim">02/01/27 11:03PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$6.99</td><td>35.5</td><td>▼</td><td class="ema">$7.05</td><td class="ema">$7.14</td><td class="ema">$7.21</td><td class="ema">$7.36</td><td>12</td></tr><tr><td class="dim">02/01/27 11:02PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,504.30</td><td>44.4</td><td>▼</td><td class="ema">$1,519.75</td><td class="ema">$1,538.17</td><td class="ema">$1,551.47</td><td class="ema">$1,568.71</td><td>12</td></tr><tr><td class="dim">02/01/27 11:01PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.24</td><td>33.3</td><td>▼</td><td class="ema">$5.28</td><td class="ema">$5.34</td><td class="ema">$5.40</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 11:01PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$46,651.25</td><td>41.2</td><td>▼</td><td class="ema">$46,877.52</td><td class="ema">$47,302.74</td><td class="ema">$47,720.88</td><td class="ema">$48,393.04</td><td>12</td></tr><tr><td class="dim">02/01/27 10:48PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,535.51</td><td>38.2</td><td>▼</td><td class="ema">$3,537.23</td><td class="ema">$3,540.78</td><td class="ema">$3,543.01</td><td class="ema">$3,548.60</td><td>12</td></tr><tr><td class="dim">02/01/27 10:48PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$7.01</td><td>35.8</td><td>▼</td><td class="ema">$7.07</td><td class="ema">$7.16</td><td class="ema">$7.22</td><td class="ema">$7.36</td><td>12</td></tr><tr><td class="dim">02/01/27 10:47PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,506.84</td><td>44.7</td><td>▼</td><td class="ema">$1,524.05</td><td class="ema">$1,541.77</td><td class="ema">$1,552.05</td><td class="ema">$1,568.98</td><td>12</td></tr><tr><td class="dim">02/01/27 10:46PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.25</td><td>33.4</td><td>▼</td><td class="ema">$5.29</td><td class="ema">$5.35</td><td class="ema">$5.40</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 10:46PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$46,763.35</td><td>41.5</td><td>▼</td><td class="ema">$46,955.85</td><td class="ema">$47,377.66</td><td class="ema">$47,743.79</td><td class="ema">$48,403.45</td><td>12</td></tr><tr><td class="dim">02/01/27 10:33PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,535.24</td><td>38.1</td><td>▼</td><td class="ema">$3,537.14</td><td class="ema">$3,540.74</td><td class="ema">$3,542.92</td><td class="ema">$3,548.56</td><td>12</td></tr><tr><td class="dim">02/01/27 10:33PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$7.01</td><td>35.8</td><td>▼</td><td class="ema">$7.07</td><td class="ema">$7.16</td><td class="ema">$7.22</td><td class="ema">$7.36</td><td>12</td></tr><tr><td class="dim">02/01/27 10:32PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,511.19</td><td>45.1</td><td>▼</td><td class="ema">$1,524.41</td><td class="ema">$1,541.93</td><td class="ema">$1,552.33</td><td class="ema">$1,569.10</td><td>12</td></tr><tr><td class="dim">02/01/27 10:31PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.25</td><td>33.4</td><td>▼</td><td class="ema">$5.29</td><td class="ema">$5.36</td><td class="ema">$5.40</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 10:31PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$46,754.08</td><td>41.5</td><td>▼</td><td class="ema">$46,955.09</td><td class="ema">$47,377.31</td><td class="ema">$47,742.19</td><td class="ema">$48,402.72</td><td>12</td></tr><tr><td class="dim">02/01/27 10:18PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,534.10</td><td>38.0</td><td>▼</td><td class="ema">$3,536.91</td><td class="ema">$3,540.63</td><td class="ema">$3,542.69</td><td class="ema">$3,548.46</td><td>12</td></tr><tr><td class="dim">02/01/27 10:18PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$7.00</td><td>35.6</td><td>▼</td><td class="ema">$7.07</td><td class="ema">$7.16</td><td class="ema">$7.22</td><td class="ema">$7.36</td><td>12</td></tr><tr><td class="dim">02/01/27 10:17PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,506.82</td><td>44.7</td><td>▼</td><td class="ema">$1,523.92</td><td class="ema">$1,541.71</td><td class="ema">$1,551.91</td><td class="ema">$1,568.91</td><td>12</td></tr><tr><td class="dim">02/01/27 10:17PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.23</td><td>33.1</td><td>▼</td><td class="ema">$5.28</td><td class="ema">$5.35</td><td class="ema">$5.40</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 10:16PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$46,661.05</td><td>41.3</td><td>▼</td><td class="ema">$46,935.18</td><td class="ema">$47,368.26</td><td class="ema">$47,721.88</td><td class="ema">$48,393.49</td><td>12</td></tr><tr><td class="dim">02/01/27 10:03PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,536.97</td><td>38.3</td><td>▼</td><td class="ema">$3,537.49</td><td class="ema">$3,540.90</td><td class="ema">$3,543.27</td><td class="ema">$3,548.72</td><td>12</td></tr><tr><td class="dim">02/01/27 10:03PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$7.05</td><td>36.3</td><td>▼</td><td class="ema">$7.08</td><td class="ema">$7.17</td><td class="ema">$7.23</td><td class="ema">$7.37</td><td>12</td></tr><tr><td class="dim">02/01/27 10:02PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,523.00</td><td>46.2</td><td>▼</td><td class="ema">$1,527.07</td><td class="ema">$1,543.14</td><td class="ema">$1,555.00</td><td class="ema">$1,570.31</td><td>12</td></tr><tr><td class="dim">02/01/27 10:01PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.26</td><td>33.7</td><td>▼</td><td class="ema">$5.29</td><td class="ema">$5.36</td><td class="ema">$5.40</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 10:01PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$46,856.14</td><td>41.8</td><td>▼</td><td class="ema">$46,981.77</td><td class="ema">$47,389.44</td><td class="ema">$47,769.67</td><td class="ema">$48,415.22</td><td>12</td></tr><tr><td class="dim">02/01/27 09:48PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,540.30</td><td>38.7</td><td>▼</td><td class="ema">$3,538.14</td><td class="ema">$3,541.53</td><td class="ema">$3,543.93</td><td class="ema">$3,549.02</td><td>12</td></tr><tr><td class="dim">02/01/27 09:47PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$7.07</td><td>36.5</td><td>▼</td><td class="ema">$7.09</td><td class="ema">$7.18</td><td class="ema">$7.23</td><td class="ema">$7.37</td><td>12</td></tr><tr><td class="dim">02/01/27 09:47PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,529.16</td><td>46.8</td><td>▼</td><td class="ema">$1,529.53</td><td class="ema">$1,545.82</td><td class="ema">$1,556.39</td><td class="ema">$1,570.95</td><td>12</td></tr><tr><td class="dim">02/01/27 09:46PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.28</td><td>34.0</td><td>▼</td><td class="ema">$5.30</td><td class="ema">$5.37</td><td class="ema">$5.40</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 09:45PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$47,035.90</td><td>42.2</td><td>▼</td><td class="ema">$47,049.89</td><td class="ema">$47,459.56</td><td class="ema">$47,804.53</td><td class="ema">$48,431.06</td><td>12</td></tr><tr><td class="dim">02/01/27 09:33PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,540.02</td><td>38.6</td><td>▼</td><td class="ema">$3,538.08</td><td class="ema">$3,541.50</td><td class="ema">$3,543.88</td><td class="ema">$3,549.00</td><td>12</td></tr><tr><td class="dim">02/01/27 09:33PM</td><td><b>LINK</b></td><td>(none)</td><td>—</td><td>$7.06</td><td>36.5</td><td>▼</td><td class="ema">$7.09</td><td class="ema">$7.18</td><td class="ema">$7.23</td><td class="ema">$7.37</td><td>12</td></tr><tr><td class="dim">02/01/27 09:32PM</td><td><b>ETH</b></td><td>(none)</td><td>—</td><td>$1,528.30</td><td>46.7</td><td>▼</td><td class="ema">$1,529.07</td><td class="ema">$1,545.60</td><td class="ema">$1,555.88</td><td class="ema">$1,570.71</td><td>12</td></tr><tr><td class="dim">02/01/27 09:31PM</td><td><b>AVAX</b></td><td>(none)</td><td>—</td><td>$5.27</td><td>33.9</td><td>▼</td><td class="ema">$5.30</td><td class="ema">$5.37</td><td class="ema">$5.40</td><td class="ema">$5.49</td><td>12</td></tr><tr><td class="dim">02/01/27 09:30PM</td><td><b>BTC</b></td><td>(none)</td><td>—</td><td>$47,052.42</td><td>42.2</td><td>▼</td><td class="ema">$47,049.50</td><td class="ema">$47,459.39</td><td class="ema">$47,804.14</td><td class="ema">$48,430.88</td><td>12</td></tr><tr><td class="dim">02/01/27 09:18PM</td><td><b>XAU</b></td><td>(none)</td><td>—</td><td>$3,539.85</td><td>38.6</td><td>▼</td><td class="ema">$3,538.05</td><td class="ema">$3,541.49</td><td class="ema">$3,543.84</td><td class="ema">$3,548.98</td><td>12</td></tr></table></div>
+<footer>alexchangbz/trade-signals · data from Neon (trade-signal) · <span id="livestate">live via Data API</span></footer>
+<script>
+// ---- LIVE FETCH: re-render hero cards + log table straight from the Neon Data API ----
+(function(){
+  const API = "https://ep-muddy-shape-bsuby77a.apirest.c-7.ap-southeast-1.aws.neon.tech/neondb/rest/v1";
+  const JWT = "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogIkpXVCIsICJraWQiOiAidHJhZGUtc2lnbmFscy1kYXNoLXYyIn0.eyJyb2xlIjogImFub24iLCAic3ViIjogImRhc2hib2FyZCIsICJpc3MiOiAidHJhZGUtc2lnbmFscy1kYXNoLXYyIiwgImlhdCI6IDE3OTg5MDYwODgsICJleHAiOiAxODA2NjgyMDg4fQ.-pzX8ZhL2TuFYkIwcrDruD6bSHZdIGNcI2VXwLaHsnLMe37WxF-ZFke6MHjsw-6MnGwcoGqiP-7oGvU8pKwxcQ";
+  const PAIRS = ["BTC-USD","ETH-USD","AVAX-USD","LINK-USD","XAU-USD"];
+  const COLS = "id,ts_my,pair,signal_type,side,entry,stop_loss,take_profit,rsi_daily,above_ema200,funding_pct,timeframe,ema9_1h,ema21_1h,ema9_4h,ema21_4h";
+  const H = { "Authorization": "Bearer "+JWT };
+  const fmt = (v,d=2) => v==null||isNaN(v) ? "—" : "$"+Number(v).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+  async function get(path){
+    const r = await fetch(API+path, {headers:H});
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    return r.json();
+  }
+  async function refresh(){
+    try{
+      // latest per pair (order desc, we pick first occurrence of each)
+      const rows = await get("/signals?select="+COLS+"&order=id.desc&limit=500");
+      if(!rows.length) return;
+      const latest={}; for(const r of rows){ if(!(r.pair in latest)) latest[r.pair]=r; }
+      // hero cards
+      const grid=document.querySelector(".grid");
+      if(grid){
+        let html="";
+        for(const p of PAIRS){
+          const r=latest[p]; if(!r) continue;
+          const rsi=r.rsi_daily!=null?Number(r.rsi_daily):0;
+          const cls=rsi<40?"dn":(rsi>60?"ov":"");
+          const above=r.above_ema200==="Y";
+          html+='<div class="card"><div class="cpair">'+p.replace("-USD","")+'</div>'
+            +'<div class="cpx">'+fmt(r.entry)+'</div>'
+            +'<div class="crow">RSI <b class="'+cls+'">'+rsi.toFixed(1)+'</b></div>'
+            +'<div class="crow '+(above?"g":"r")+'">'+(above?"▲ above EMA200":"▼ below EMA200")+'</div>'
+            +'<div class="eblk"><span>1h EMA9</span><b>'+fmt(r.ema9_1h)+'</b></div>'
+            +'<div class="eblk"><span>1h EMA21</span><b>'+fmt(r.ema21_1h)+'</b></div>'
+            +'<div class="eblk"><span>4h EMA9</span><b>'+fmt(r.ema9_4h)+'</b></div>'
+            +'<div class="eblk"><span>4h EMA21</span><b>'+fmt(r.ema21_4h)+'</b></div>'
+            +'<div class="crow dim">fund '+(r.funding_pct!=null?(Number(r.funding_pct)>=0?"+":"")+Number(r.funding_pct).toFixed(3)+"%/8h":"—")+'</div>'
+            +'<div class="crow dim">'+(r.ts_my||"")+'</div></div>';
+        }
+        grid.innerHTML=html;
+      }
+      // log table (newest 60) — replace the <tr> rows after header
+      const tbl=document.querySelector(".twrap table");
+      if(tbl){
+        let trs="";
+        for(const r of rows.slice(0,60)){
+          const isSig=(r.signal_type&&r.signal_type!=="(none)")||false;
+          trs+='<tr'+(isSig?' class="sigrow"':'')+'><td class="dim">'+(r.ts_my||"")+'</td>'
+            +'<td><b>'+r.pair.replace("-USD","")+'</b></td>'
+            +'<td>'+(r.signal_type||"—")+'</td><td>'+(r.side||"—")+'</td>'
+            +'<td>'+(r.entry?fmt(r.entry):"—")+'</td>'
+            +'<td>'+(r.rsi_daily!=null?Number(r.rsi_daily).toFixed(1):"—")+'</td>'
+            +'<td>'+(r.above_ema200==="Y"?"▲":"▼")+'</td>'
+            +'<td class="ema">'+fmt(r.ema9_1h)+'</td><td class="ema">'+fmt(r.ema21_1h)+'</td>'
+            +'<td class="ema">'+fmt(r.ema9_4h)+'</td><td class="ema">'+fmt(r.ema21_4h)+'</td>'
+            +'<td>—</td></tr>';
+        }
+        // keep header row, drop old data rows
+        const hdr=tbl.querySelector("tr");
+        tbl.innerHTML=""; if(hdr) tbl.appendChild(hdr);
+        tbl.insertAdjacentHTML("beforeend",trs);
+      }
+      // stat counters
+      const stats=document.querySelectorAll(".stat b");
+      if(stats.length>=3){
+        stats[0].textContent=rows.length;
+        let sigs=0; for(const r of rows){ if(r.signal_type&&r.signal_type!=="(none)") sigs++; }
+        stats[1].textContent=sigs; stats[2].textContent=rows.length-sigs;
+      }
+      const ls=document.getElementById("livestate");
+      if(ls) ls.textContent="live · "+new Date().toLocaleTimeString();
+    }catch(e){
+      const ls=document.getElementById("livestate");
+      if(ls) ls.textContent="snapshot ("+(e.message||"offline")+")";
+    }
+  }
+  refresh(); setInterval(refresh, 60000);   // re-fetch every 60s while page is open
+})();
+</script>
+</body></html>
